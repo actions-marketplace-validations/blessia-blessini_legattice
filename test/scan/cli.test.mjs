@@ -326,6 +326,20 @@ describe('scan workflow steps', () => {
         assert.equal(read(at('topics-4', 'topics.json')).statusCounts.open, 5);
     });
 
+    it('topics: --locks records the scanned lock files in notice-additions.json (source.locks), and refuses a malformed record', async () => {
+        const locks = [{ file: 'Cargo.lock', sha256: 'a'.repeat(64) }];
+        write(at('locks.json'), { format: 1, locks });
+        const argv = (out, file) => ['topics', '--scanner-dir', at('scanner'), '--managers', at('managers.txt'), '--out-dir', at(out),
+            '--ledger', at('no-ledger-here'), '--locks', file];
+        await main(argv('topics-locks', at('locks.json')), quiet);
+        assert.deepEqual(read(at('topics-locks', 'notice-additions.json')).source.locks, locks);
+        write(at('bad-locks.json'), { format: 1, locks: [{ file: 'Cargo.lock', sha256: 'short' }] });
+        await assert.rejects(main(argv('topics-badlocks', at('bad-locks.json')), quiet),
+            (e) => e instanceof UsageError && /bad-locks\.json: each lock file needs "file" and "sha256"/.test(e.message));
+        await assert.rejects(main(argv('topics-nolocks', at('missing-locks.json')), quiet),
+            (e) => e instanceof UsageError && /missing-locks\.json not found/.test(e.message));
+    });
+
     it('topics: no output says why a topic was decided or who decided, not even the draft of a reopened topic', async () => {
         const { topics } = read(at('topics', 'topics.json'));
         const [kept, moved] = topics;

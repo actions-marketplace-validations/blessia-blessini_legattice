@@ -70,11 +70,17 @@
 //            [--product-repository R] [--product-ref REF]
 //                                        store.json for the store this
 //                                        run leaves behind
+//   locks    --product P --out F         F: every lock file of the
+//                                        product in folder P with its
+//                                        SHA-256 (src/notices/locks.mjs)
 //   topics   --scanner-dir D --managers F --out-dir D
 //            [--ledger L] [--today YYYY-MM-DD]
 //            [--block-at none|high|medium|low]
 //            [--product-repository R] [--product-ref REF]
 //            [--legattice-commit SHA] [--ledger-commit SHA]
+//            [--locks F]                 (F, from locks: recorded in
+//                                        notice-additions.json as
+//                                        source.locks)
 //                                        D/topics.json + D/topics.md:
 //                                        what a person must decide,
 //                                        after the decisions in the
@@ -124,7 +130,7 @@
 // by hand: this file by its path):
 //
 //   notices --product P [--config F] [--additions F] [--out-dir D]
-//           [--check] [--today YYYY-MM-DD]
+//           [--check] [--require-scan] [--today YYYY-MM-DD]
 //                                        THIRD-PARTY-NOTICES.md and
 //                                        notices.json of the product in
 //                                        folder P (src/notices/), as its
@@ -136,7 +142,10 @@
 //                                        fresh one). Written under D
 //                                        (default P); --check writes
 //                                        nothing and fails when the
-//                                        product's files differ.
+//                                        product's files differ;
+//                                        --require-scan fails unless the
+//                                        notice additions' scan read the
+//                                        product's lock files as they are.
 //   gate    --product P [--config F] [--block]
 //                                        the licence gate: fails when a
 //                                        component or system package of
@@ -232,6 +241,7 @@ import { bundlerParts, debianArch, inventoryAppImage, readRuntimeCommit, validat
 import { validateSystemPackages, validateSystemPackagesConfig } from '../notices/system-packages.mjs';
 import { escapeInline, renderNoticesSummary } from '../notices/render.mjs';
 import { additionsDifference, loadAdditions } from '../notices/apply-additions.mjs';
+import { lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
 import { SEVERITIES } from '../topics/licence-classes.mjs';
 import { FORMAT, openTopics } from '../topics/topics.mjs';
 import { isMainModule, LEGATTICE_ROOT, readJson, writeJson, writeText } from '../shared.mjs';
@@ -607,6 +617,7 @@ function commandTopics(values, { env, log, today }) {
     // Checked before the scan results are read: a broken ledger is the
     // cheaper mistake to report, and must never pass silently.
     const ledger = values.ledger === undefined ? emptyLedger() : readLedger(values.ledger, log);
+    const locks = values.locks === undefined ? undefined : readLockRecord(values.locks);
     const results = readManagers(values.managers).map((manager) =>
         readJson(path.join(values['scanner-dir'], manager, 'scan-result.json')));
     const { counts, topics, items } = openTopics(results);
@@ -619,7 +630,9 @@ function commandTopics(values, { env, log, today }) {
     writeText(path.join(outDir, 'topics.md'), renderTopics(report) + '\n');
     if (values.ledger !== undefined) {
         const unverifiable = [];
-        const additions = noticeAdditions(items, report.topics, additionsSource(values, env, day), unverifiable);
+        const source = additionsSource(values, env, day);
+        if (locks) source.locks = locks;
+        const additions = noticeAdditions(items, report.topics, source, unverifiable);
         writeJson(path.join(outDir, 'notice-additions.json'), additions);
         for (const u of unverifiable) {
             log(annotation('warning', 'Notice addition', `decision ${u.topic} (${u.package}) is not in notice-additions.json:`
@@ -677,6 +690,42 @@ function additionsSource(values, env, day) {
     };
 }
 // additionsSource END *****************************************
+
+
+//**************************************************************
+// readLockRecord
+//**************************************************************
+/** The lock files the `locks` command recorded (--locks), checked. */
+function readLockRecord(file) {
+    if (!fs.existsSync(file)) throw new UsageError(`${file} not found: the lock files the scan read (command locks)`);
+    try {
+        const data = readJson(file);
+        if (data?.format !== 1) throw new Error('"format" must be 1');
+        return validateLockRecord(data.locks, file);
+    } catch (e) {
+        throw new UsageError(`${file}: ${e.message}`);
+    }
+}
+// readLockRecord END ******************************************
+
+
+//**************************************************************
+// commandLocks
+//**************************************************************
+/**
+ * Records the product's lock files and their SHA-256 (src/notices/locks.mjs)
+ * for the scan's notice-additions.json (topics --locks), so a product's CI
+ * can tell whether its lock files are the ones scanned (notices --require-scan).
+ */
+function commandLocks(values, log) {
+    requireOptions(values, ['product', 'out']);
+    const root = path.resolve(values.product);
+    requireFolder(root, 'the product\'s folder');
+    const locks = lockRecord(root);
+    writeJson(values.out, { format: 1, locks });
+    log(`locks: ${locks.length ? locks.map((l) => l.file).join(', ') : 'no lock file'} -> ${values.out}`);
+}
+// commandLocks END ********************************************
 
 
 //**************************************************************
@@ -972,6 +1021,7 @@ async function makeNotices(values, { log, say, today, cargoMetadata }) {
     // The introduction names the file where the product keeps the additions, never the
     // path of a scan's download: the notices must not change with where the file came from.
     const additionsName = additionsFile && fs.existsSync(additionsFile) ? config.additions ?? 'notice-additions.json' : null;
+    if (values['require-scan']) requireScan(additionsName ? additionsFile : null, config, root, say);
     const inventory = await collect({ root, config, additionsFile, today: values.today ?? today, cargoMetadata });
     for (const line of [...inventory.warnings, ...inventory.additions.unused]) say('warning', 'Notices', line);
     // Recorded in notices.json (evaluation.pass); said here too, so it is not seen only by a gate that reads it.
@@ -1018,6 +1068,32 @@ async function makeNotices(values, { log, say, today, cargoMetadata }) {
     return `wrote ${outputs.map(([rel]) => rel).join(' and ')} (${inventory.entries.length} components)`;
 }
 // makeNotices END *********************************************
+
+
+//**************************************************************
+// requireScan
+//**************************************************************
+/**
+ * notices --require-scan: fails unless the scan that made the notice
+ * additions read the product's lock files as they are now (docs/notices.md,
+ * 4.5) -- a lock file changed without a scan would otherwise give notices
+ * no scan has looked at.
+ */
+function requireScan(additionsFile, config, root, say) {
+    let additions = null;
+    if (additionsFile) {
+        try {
+            additions = loadAdditions(additionsFile);
+        } catch (e) {
+            throw new UsageError(e.message);
+        }
+    }
+    const problems = scannedLockProblems(additions, config, root);
+    if (!problems.length) return;
+    for (const p of problems) say('error', 'Not scanned', p);
+    throw new BlockedError('the lock files are not the ones the last scan read: run the FOSS scan and merge its pull request');
+}
+// requireScan END *********************************************
 
 
 //**************************************************************
@@ -1414,6 +1490,8 @@ const OPTIONS = {
     appimage: { type: 'string' },
     unpacked: { type: 'string' },
     target: { type: 'string' },
+    locks: { type: 'string' },
+    'require-scan': { type: 'boolean' },
 };
 
 
@@ -1459,6 +1537,7 @@ export async function main(argv, {
         case 'skip-own': return commandSkipOwn(values, { env, log });
         case 'check': return commandCheck(values, log);
         case 'timings': return commandTimings(values, { env, log, today });
+        case 'locks': return commandLocks(values, log);
         case 'topics': return commandTopics(values, { env, log, today });
         case 'store-find': return commandStoreFind(values, { env, log, github });
         case 'store-use': return commandStoreUse(values, { env, log, now });

@@ -76,6 +76,10 @@ inputs:
     description: 'true: write nothing, fail when the product''s committed files differ'
     required: false
     default: 'false'
+  require-scan:
+    description: 'true: fail unless the scan that made the notice additions read the product''s lock files as they are now'
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -94,6 +98,7 @@ runs:
         ADDITIONS: ${{ inputs.additions }}
         OUT_DIR: ${{ inputs.out-dir }}
         CHECK: ${{ inputs.check }}
+        REQUIRE_SCAN: ${{ inputs.require-scan }}
       run: |
         set -euo pipefail
         args=(notices --product "$PRODUCT")
@@ -101,4 +106,5 @@ runs:
         [ -n "$ADDITIONS" ] && args+=(--additions "$ADDITIONS")
         [ -n "$OUT_DIR" ] && args+=(--out-dir "$OUT_DIR")
         [ "$CHECK" = "true" ] && args+=(--check)
+        [ "$REQUIRE_SCAN" = "true" ] && args+=(--require-scan)
         node "$CLI" "${args[@]}"
