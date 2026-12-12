@@ -188,6 +188,20 @@
 //                                        .json F says what P's committed
 //                                        one says, by content; GitHub
 //                                        output "changed" (true | false).
+//   notices-pull-request --product P --made D --scanned F --base B
+//           --commit SHA [--ref NAME] [--config F]
+//                                        after a scan, in the product's
+//                                        job: when the notices made under
+//                                        D (notices --out-dir D) or the
+//                                        scan's notice-additions.json F
+//                                        differ from P's, commits them to
+//                                        foss-notices-<SHA> (from P's HEAD)
+//                                        and opens a pull request into B,
+//                                        never a second one; when GitHub
+//                                        refuses, the summary gives the
+//                                        commands. Needs git, gh, GH_TOKEN
+//                                        and GITHUB_REPOSITORY; GitHub
+//                                        output "changed".
 //   appimage --product P --appimage F --unpacked D --target L
 //           --out-dir O [--config F] [--version V]
 //                                        on the Ubuntu machine that built
@@ -242,6 +256,7 @@ import { validateSystemPackages, validateSystemPackagesConfig } from '../notices
 import { escapeInline, renderNoticesSummary } from '../notices/render.mjs';
 import { additionsDifference, loadAdditions } from '../notices/apply-additions.mjs';
 import { lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
+import { changedNoticeFiles, isRefusal, pullRequestTexts, refusedCheatSheet } from '../notices/notices-pr.mjs';
 import { SEVERITIES } from '../topics/licence-classes.mjs';
 import { FORMAT, openTopics } from '../topics/topics.mjs';
 import { isMainModule, LEGATTICE_ROOT, readJson, writeJson, writeText } from '../shared.mjs';
@@ -1447,6 +1462,122 @@ function commandCompareAdditions(values, { env, log }) {
 // commandCompareAdditions END *********************************
 
 
+/** Time limit of each git and gh call of notices-pull-request. */
+const VCS_TIMEOUT_MS = 2 * 60 * 1000;
+
+
+//**************************************************************
+// runVcs
+//**************************************************************
+/**
+ * Runs git or gh (notices-pull-request) with a time limit; never a shell.
+ * @returns {{status: number|null, stdout: string, stderr: string}}
+ */
+function runVcs(file, args, { cwd }) {
+    const r = spawnSync(file, args, { cwd, encoding: 'utf8', timeout: VCS_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+    if (r.error) return { status: null, stdout: '', stderr: String(r.error.message) };
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+// runVcs END **************************************************
+
+
+//**************************************************************
+// commandNoticesPullRequest
+//**************************************************************
+/**
+ * After a scan: brings the notices made from it (--made, as `notices
+ * --out-dir` wrote them) and its notice-additions.json (--scanned) into
+ * the product by pull request into --base, when they differ from the
+ * committed ones (docs/notices.md, 4.6). One branch per scanned commit;
+ * a pull request of it in any state, or the pushed branch, is reused, so
+ * a re-run never opens a second one. When GitHub refuses the pull request,
+ * the job summary gives the commands to open it by hand; the run fails.
+ * GitHub output "changed" (true | false).
+ */
+function commandNoticesPullRequest(values, { env, log, vcs }) {
+    requireOptions(values, ['made', 'scanned', 'base', 'commit']);
+    const { root, config } = readSettings(values);
+    if (!config.additions) throw new UsageError('the settings name no "additions" file (docs/notices.md, 2)');
+    const repository = env.GITHUB_REPOSITORY;
+    if (!isRepository(repository)) throw new UsageError('GITHUB_REPOSITORY (owner/name) is not set: run it in the product\'s GitHub Actions job');
+    if (!/^[0-9a-f]{7,40}$/.test(values.commit)) throw new UsageError(`--commit must be a commit SHA, not ${values.commit}`);
+    const scannedFile = path.resolve(values.scanned);
+    if (!fs.existsSync(scannedFile)) throw new UsageError(`${scannedFile} not found`);
+    let committed;
+    let scanned;
+    let changed;
+    try {
+        committed = loadAdditions(path.resolve(root, config.additions));
+        scanned = loadAdditions(scannedFile);
+        changed = changedNoticeFiles({
+            root, madeDir: path.resolve(values.made), outputs: outputFiles(config), dataFile: config.output.data,
+            additionsFile: config.additions, committed, scanned,
+        });
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    appendGitHub(env, 'GITHUB_OUTPUT', `changed=${changed.length > 0}\n`);
+    const base = values.base;
+    if (!changed.length) {
+        log(`notices-pull-request: the scan's notices are those on ${base}`);
+        appendGitHub(env, 'GITHUB_STEP_SUMMARY', `## Legattice: notices pull request\n\nThe scan's notices are those on \`${base}\`: nothing to bring.\n\n`);
+        return;
+    }
+    const server = env.GITHUB_SERVER_URL ?? 'https://github.com';
+    const runUrl = isRunId(env.GITHUB_RUN_ID) ? `${server}/${repository}/actions/runs/${env.GITHUB_RUN_ID}` : null;
+    const { branch, title, body } = pullRequestTexts({ commit: values.commit, ref: values.ref ?? values.commit.slice(0, 12), base, changed, runUrl });
+    log(`notices-pull-request: different from ${base}: ${changed.join(', ')}`);
+    const run = (file, args) => vcs(file, args, { cwd: root });
+    const must = (file, args, what) => {
+        const r = run(file, args);
+        if (r.status !== 0) {
+            if (r.stderr) log(r.stderr.trim());
+            throw new BlockedError(`${what} failed (${file} ${args[0]}, exit ${r.status ?? 'none: not run or time limit'})`);
+        }
+        return r.stdout;
+    };
+    const summary = (text) => appendGitHub(env, 'GITHUB_STEP_SUMMARY', `## Legattice: notices pull request\n\n${text}\n\n`);
+
+    // Any state: open (waiting), merged (done) or closed (declined).
+    const existing = must('gh', ['pr', 'list', '--repo', repository, '--base', base, '--head', branch, '--state', 'all',
+        '--json', 'state,url', '--jq', '.[0] // empty | "\\(.state) \\(.url)"'], 'looking for the pull request').trim();
+    if (existing) {
+        log(`notices-pull-request: pull request of ${branch} already exists: ${existing}`);
+        summary(`A pull request of \`${branch}\` already exists: ${existing}`);
+        return;
+    }
+    const remote = run('git', ['ls-remote', '--exit-code', '--heads', 'origin', branch]);
+    if (remote.status === 2) {
+        for (const rel of changed) {
+            const from = rel === config.additions ? scannedFile : path.join(path.resolve(values.made), rel);
+            fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+            fs.copyFileSync(from, path.join(root, rel));
+        }
+        must('git', ['switch', '-c', branch], 'making the branch');
+        must('git', ['add', '--', ...changed], 'adding the files');
+        must('git', ['-c', 'user.name=GitHub Actions', '-c', 'user.email=actions@github.com', 'commit', '-m', title, '-m', body], 'committing');
+        must('git', ['push', 'origin', branch], 'pushing the branch (the job needs permissions: contents: write)');
+    } else if (remote.status !== 0) {
+        if (remote.stderr) log(remote.stderr.trim());
+        throw new BlockedError(`looking for branch ${branch} on origin failed (git ls-remote, exit ${remote.status ?? 'none'})`);
+    }
+    const created = run('gh', ['pr', 'create', '--repo', repository, '--base', base, '--head', branch, '--title', title, '--body', body]);
+    if (created.status !== 0) {
+        if (created.stderr) log(created.stderr.trim());
+        const refused = isRefusal(created.stderr);
+        appendGitHub(env, 'GITHUB_STEP_SUMMARY', refusedCheatSheet({ repository, base, branch, title, body, refused, serverUrl: server }) + '\n');
+        log(annotation('error', 'Notices pull request not opened', refused
+            ? `GitHub Actions may not open pull requests in ${repository}: the job summary has the commands to allow it and to open this one`
+            : 'gh pr create failed (log above): the job summary has the command to open it by hand'));
+        throw new BlockedError(`pull request from ${branch} into ${base} not opened`);
+    }
+    const url = created.stdout.trim();
+    log(`notices-pull-request: opened ${url}`);
+    summary(`Opened ${url} (into \`${base}\`, changed: ${changed.join(', ')}).`);
+}
+// commandNoticesPullRequest END *******************************
+
+
 const OPTIONS = {
     out: { type: 'string' },
     manager: { type: 'string' },
@@ -1492,6 +1623,10 @@ const OPTIONS = {
     target: { type: 'string' },
     locks: { type: 'string' },
     'require-scan': { type: 'boolean' },
+    made: { type: 'string' },
+    base: { type: 'string' },
+    commit: { type: 'string' },
+    ref: { type: 'string' },
 };
 
 
@@ -1505,7 +1640,8 @@ const OPTIONS = {
  * artifact download (`download`, ghDownload) and where this Legattice
  * clone is (`legatticeDir`, for findLedger), `cargo metadata`
  * (`cargoMetadata`, for notices), the audit tools' execFile
- * (`auditExec`, for audit) and dpkg (`appImageProbes`, for appimage).
+ * (`auditExec`, for audit), dpkg (`appImageProbes`, for appimage) and
+ * git and gh (`vcs`, runVcs, for notices-pull-request).
  */
 export async function main(argv, {
     env = process.env,
@@ -1519,6 +1655,7 @@ export async function main(argv, {
     cargoMetadata = undefined,
     auditExec = undefined,
     appImageProbes = {},
+    vcs = runVcs,
 } = {}) {
     let parsed;
     try {
@@ -1550,6 +1687,7 @@ export async function main(argv, {
         case 'release-files': return commandReleaseFiles(values, { log });
         case 'audit': return commandAudit(values, { env, log, today, auditExec });
         case 'compare-additions': return commandCompareAdditions(values, { env, log });
+        case 'notices-pull-request': return commandNoticesPullRequest(values, { env, log, vcs });
         case 'appimage': return commandAppImage(values, { log, probes: appImageProbes });
         default: throw new UsageError(`unknown command: ${command ?? '(none)'} -- see the head of ${path.basename(fileURLToPath(import.meta.url))}`);
     }

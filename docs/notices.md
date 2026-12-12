@@ -73,13 +73,14 @@ On GitHub Actions, after checking out the product (for npm, also `npm ci --ignor
   timeout-minutes: 350   # the job maximum (360) less a margin: README section 1
   # with:
   #   check: 'true'   # write nothing; fail when the committed files are out of date
+  #   require-scan: 'true'   # fail unless the last scan read these lock files (4.5)
   #   additions: results/topics/notice-additions.json   # only in a job that downloaded a scan's results
   #   product: '.'  config: ''  out-dir: ''
 ```
 
 The action's inputs are the command's options below: `product` is `--product` (default `.`, the
-job's checkout), `config` is `--config`, `additions` is `--additions`, `out-dir` is `--out-dir` and
-`check: 'true'` is `--check`. An input left empty (`''`) is not passed, so the option's default holds.
+job's checkout), `config` is `--config`, `additions` is `--additions`, `out-dir` is `--out-dir`,
+`check: 'true'` is `--check` and `require-scan: 'true'` is `--require-scan`. An input left empty (`''`) is not passed, so the option's default holds.
 
 By hand, in any terminal, with **Node.js 24** or later. The **product's folder** is the top folder of
 a clone of the product's repository — for Lattice, the folder `git clone
@@ -98,6 +99,7 @@ node ../legattice/src/scan/cli.mjs notices --product .
 | `--additions F` | a notice-additions.json other than the one the settings name, e.g. a scan's fresh one. The introduction of `THIRD-PARTY-NOTICES.md` names its inputs; it still names the path under `additions` in the settings, not `F`, so the notices do not change with where the file came from |
 | `--out-dir D` | write under `D` instead of `P` |
 | `--check` | write nothing; fail when the product's committed files differ (a check for CI, continuous integration: the builds that run on every push) |
+| `--require-scan` | fail, before writing, unless the scan that made the notice additions read the product's lock files as they are now ([4.5](#45-were-these-lock-files-scanned)) |
 
 It needs the package sources on disk: for Cargo, `cargo` on the PATH (`cargo metadata` downloads what
 it reads); for npm, the packages installed (`npm ci --ignore-scripts`). It writes
@@ -427,7 +429,8 @@ The file the scan writes and the product keeps a copy of (above), here for Latti
     "date": "2026-10-28",
     "legattice": "<commit of Legattice that ran>",
     "ledger": "<commit of the ledger repository it read>",
-    "run": "https://github.com/blessia-blessini/legattice/actions/runs/..."
+    "run": "https://github.com/blessia-blessini/legattice/actions/runs/...",
+    "locks": [{ "file": "Cargo.lock", "sha256": "…" }, { "file": "package-lock.json", "sha256": "…" }]
   },
   "additions": [
     {
@@ -447,6 +450,7 @@ The file the scan writes and the product keeps a copy of (above), here for Latti
 | Field | What |
 |---|---|
 | `source.legattice` | the Legattice commit that ran (the scan workflow passes it to the command that writes the file, `--legattice-commit`; not an option of `notices`). Never `GITHUB_SHA`: in a run called from the product, that is the product's commit |
+| `source.locks` | every lock file of the scanned product (`Cargo.lock`, `package-lock.json`, outside `node_modules` and `target`), with the SHA-256 of its text, line ends as LF: what the scan read (4.5). Written since Legattice 1.2.0 |
 | `source.ledger` | the commit of the ledger it read (passed the same way, `--ledger-commit`): which decisions made the file. Only the commit: the ledger repository may be private, and its name with it |
 | `decision` | outcome, licence and date of the decision. Not its rationale, not who decided: the file is public wherever the product is, the ledger may not be ([ledger.md](ledger.md)) |
 | `package.ecosystem` | `cargo` for ORT's type `Crate`, `npm` for `NPM`; any other ORT package type in lower case |
@@ -484,6 +488,121 @@ the GitHub output `changed` (`true` or `false`) and, when they differ, a section
 additions changed** in the job summary. It never fails on a difference: whether that blocks a release
 is the product's decision. It fails (usage error) on a missing or malformed file, or settings without
 `additions`.
+
+### 4.5 Were these lock files scanned?
+
+A product's notices are made from its lock files and the committed notice additions. When a lock file
+changes — a dependency bumped — the notices can be made again at once, but no scan has looked inside
+the new package versions yet. The scan therefore records which lock files it read (`source.locks`,
+4.2), and the notices command checks them on request:
+
+```sh
+node ../legattice/src/scan/cli.mjs notices --product . --check --require-scan
+```
+
+`--require-scan` (action input `require-scan: 'true'`) fails, before anything is written, unless every
+lock file of the settings — the `Cargo.lock` of each cargo manifest (beside it or above it) and the npm
+lock file — is in the record with the same content. Each problem is an annotation titled
+**Not scanned** and appears in the job summary: a lock file changed since the scan, one the scan did
+not read, an additions file from a scan before 1.2.0 (no record), or no additions file at all. The fix
+is always the same: run the scan and merge its pull request (4.6). A product that wants this check runs
+it on every build; a release should not ship without it.
+
+### 4.6 Bringing a scan's notices into the product by pull request
+
+After a scan, the notices made from its fresh `notice-additions.json` may differ from the committed
+ones. The `notices-pull-request` command brings them into the product, in the product's own job:
+
+```yaml
+notices-to-dev:
+  needs: foss-scan
+  runs-on: ubuntu-latest
+  timeout-minutes: 30
+  permissions:
+    contents: write         # push the branch foss-notices-<commit>
+    pull-requests: write    # open the pull request
+  steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: dev                                    # the base: the branch is made from it
+    - uses: actions/checkout@v6                     # the scanned commit: its lock files
+      with:
+        ref: ${{ github.sha }}
+        path: scanned
+    - uses: actions/download-artifact@v8
+      with:
+        name: ${{ needs.foss-scan.outputs.results_artifact }}
+        path: results
+    - uses: blessia-blessini/legattice@v1           # the notices from the scan's additions
+      timeout-minutes: 20
+      with:
+        product: scanned
+        additions: ${{ github.workspace }}/results/topics/notice-additions.json
+        out-dir: ${{ github.workspace }}/made
+    - uses: actions/checkout@v6                     # Legattice's commands
+      with:
+        repository: blessia-blessini/legattice
+        ref: v1
+        path: legattice
+    - name: Notices pull request (Legattice)
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: >-
+        node legattice/src/scan/cli.mjs notices-pull-request --product . --made made
+        --scanned results/topics/notice-additions.json --base dev
+        --commit "${{ github.sha }}" --ref "${{ github.ref_name }}"
+```
+
+The notices are made from the **scanned** commit's lock files (a second checkout, `scanned`); the
+branch is made from the base. A product that builds and scans the same commit it opens the pull
+request from (Lattice, for a branch build) needs one checkout: `product: '.'`.
+
+| Option | What |
+|---|---|
+| `--product P` | the product's checkout: a Git work tree whose `origin` is the product's repository; the branch is made from its `HEAD` |
+| `--made D` | the folder the notices were written under (`notices --out-dir D`) |
+| `--scanned F` | the scan's `notice-additions.json` |
+| `--base B` | the branch the pull request goes into |
+| `--commit SHA` | the scanned commit: names the branch, `foss-notices-<first 12 characters>` |
+| `--ref NAME` | the scanned branch or tag, for the texts; default the short commit |
+| `--config F` | the settings file; default `P/foss/notices-config.json` |
+
+What it does:
+
+1. **Compares** each notices file (`output.notices`, `output.data`, the files of `embedded`) made under
+   `D` with the product's, and the scan's notice additions with the committed ones. What changes with
+   every scan does not count: `additionsSource` in `notices.json`, the rest of `source` in the
+   additions, line ends, the order of keys. What does count: the notices' text and data, the additions'
+   content (as in 4.4), and the lock files the scan read (`source.locks`, 4.5) — so after a lock file
+   changed, the pull request brings the new record even when the notices are the same. It writes the
+   GitHub output `changed` (`true` / `false`); nothing changed: it stops there.
+2. **One pull request per scanned commit:** it looks for a pull request of the branch
+   `foss-notices-<commit>` into `B` in any state — open, merged or closed — and opens none if there is
+   one, so a re-run never opens a second one.
+3. **Commits only the changed files** to that branch, made from `HEAD`, as "GitHub Actions", and
+   pushes it — unless it is pushed already (a re-run after a refusal reuses it).
+4. **Opens the pull request.** When GitHub refuses — the repository does not allow GitHub Actions to
+   create pull requests, or any other failure — the run fails and its job summary has a section
+   **Legattice: notices pull request NOT opened** with the commands that fix it: they name the
+   repository (`--repo owner/name`), so they run in **any terminal, in any folder**, no clone needed,
+   with `gh` logged in as someone who may write to the repository:
+
+   ```sh
+   gh api repos/OWNER/NAME/actions/permissions/workflow          # 1. read the setting
+   gh api -X PUT repos/OWNER/NAME/actions/permissions/workflow \
+     -f default_workflow_permissions="$(gh api repos/OWNER/NAME/actions/permissions/workflow --jq .default_workflow_permissions)" \
+     -F can_approve_pull_request_reviews=true                    # 2. allow Actions to open pull requests
+   gh pr create --repo OWNER/NAME --base dev --head foss-notices-<commit> --title "…" --body "…"   # 3. open this one
+   ```
+
+   (In the summary they come with the values filled in, each on one line, so they work in bash and
+   PowerShell alike.) Then either step 3, or re-running the failed job, opens the pull request.
+
+**Write rights.** This is the one command that writes to a product: it pushes a branch named
+`foss-notices-<commit>` and opens a pull request, with the token of the product's job — never to `B`
+or any other branch, never a force push. Give `contents: write` and `pull-requests: write` to that job
+only. GitHub starts no workflows for a pull request opened with the job's `GITHUB_TOKEN`; the files were
+checked by the run that made them, and merging is the person's approval.
 
 ## 5. The licence gate
 
