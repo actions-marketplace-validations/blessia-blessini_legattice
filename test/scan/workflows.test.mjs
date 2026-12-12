@@ -190,6 +190,13 @@ describe('release.yml (LGT-REQ-26)', () => {
         assert.match(tag, /git push origin --delete refs\/tags\/\$MAJOR/);
     });
 
+    it('links the self-scan run it started, or the list of the tag\'s self-scans', () => {
+        const tag = job('tag');
+        assert.match(tag, /gh run list --workflow self-scan\.yml --branch "\$TAG" --event workflow_dispatch/);
+        assert.match(tag, /self-scan\.yml\?query=branch%3A\$TAG/);
+        assert.match(tag, /Nothing, if \$SCAN_LINK passes/);
+    });
+
     it('on a re-run, keeps a tag already on this commit and moves the major tag again', () => {
         const tag = job('tag');
         assert.match(tag, /\$TAG exists on another commit/);

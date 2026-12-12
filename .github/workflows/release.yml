@@ -179,15 +179,26 @@ jobs:
         git tag -f -a "$MAJOR" -m "Legattice $VERSION" "$GITHUB_SHA"
         timeout 120 git push -f origin "refs/tags/$MAJOR"
         timeout 60 gh workflow run self-scan.yml --ref "$TAG"
+        # The started run, to link it: GitHub lists a dispatched run after a few
+        # seconds. Not found within ~30 s: the list of the tag's self-scans instead.
+        SCANS="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/self-scan.yml?query=branch%3A$TAG"
+        SCAN_RUN=""
+        for _ in 1 2 3 4 5 6; do
+          sleep 5
+          SCAN_RUN=$(timeout 30 gh run list --workflow self-scan.yml --branch "$TAG" --event workflow_dispatch \
+            --limit 1 --json url --jq '.[0].url // empty' || true)
+          [ -n "$SCAN_RUN" ] && break
+        done
+        SCAN_LINK="[the self-scan of $TAG]($SCANS) (the newest run there)"
+        [ -n "$SCAN_RUN" ] && SCAN_LINK="[the self-scan of $TAG]($SCAN_RUN)"
         {
           echo "### Released: $TAG, and $MAJOR moved to it (${GITHUB_SHA:0:7})"
           echo
-          echo "The self-scan of $TAG runs now and publishes the release when it passes:"
-          echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/self-scan.yml"
+          echo "Now running: $SCAN_LINK. It publishes the release when it passes."
           echo
           echo "## What to do now — cheat sheet"
           echo
-          echo "Nothing, if the self-scan passes. To withdraw $TAG (PowerShell 7 or bash, in the folder of the Legattice clone):"
+          echo "Nothing, if $SCAN_LINK passes. To withdraw $TAG (PowerShell 7 or bash, in the folder of the Legattice clone):"
           echo
           echo '```'
           if [ -n "$PREV_TAG" ]; then
