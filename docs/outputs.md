@@ -42,6 +42,7 @@ Which input each output is made from: [requirements.md](requirements.md#5-which-
 | the result of the [licence gate](notices.md#5-the-licence-gate) and of the [vulnerability audit](notices.md#7-the-vulnerability-audit) | the commands `gate`, `audit` | the job summary, and the step's exit code | never (the run's page) |
 | whether a scan changed the notice additions ([notices.md, 4.4](notices.md#44-has-a-scan-changed-them)) | the command `compare-additions` | the step output `changed` (`true` / `false`) and the job summary | the job ends (the output); never (the summary, on the run's page) |
 | the scan's notices, brought into the product ([notices.md, 4.6](notices.md#46-bringing-a-scans-notices-into-the-product-by-pull-request)) | the command `notices-pull-request` | a branch `foss-notices-<commit>` and a pull request in the product; the step output `changed`; the job summary (with the commands to open the pull request by hand when GitHub refuses) | when the person merges or closes the pull request |
+| the product's Microsoft Store package: one unsigned `.msix` per architecture, and the `.msixbundle` of them ([notices.md, 9](notices.md#9-the-microsoft-store-package-msix)) | the commands `msix`, `msix-bundle` (on Windows) | the paths `--out` names | the job ends |
 
 The commands are those of `node legattice/src/scan/cli.mjs <command>`; the scan is the reusable
 workflow, the notices action is `uses: blessia-blessini/legattice@v1`

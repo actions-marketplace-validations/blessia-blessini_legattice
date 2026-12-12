@@ -218,6 +218,18 @@
 //                                        O/<name>-<L>-appimage.cdx.json
 //                                        (exact package versions), then
 //                                        fails on any problem.
+//   msix    --product P --arch A --version V --out F [--config F]
+//                                        on Windows (makeappx, Windows
+//                                        SDK): the unsigned Microsoft Store
+//                                        package F for architecture A
+//                                        (x64 | arm64) from P's settings
+//                                        "msix" -- the manifest stamped
+//                                        with V as V.0 and A, the files,
+//                                        and P's notices always inside;
+//                                        unpacked again and checked.
+//   msix-bundle --version V --packages F1,F2 --out F
+//                                        on Windows: one .msixbundle F of
+//                                        the packages, bundle version V.0.
 //
 // Analyzer and scanner results are D/<manager>/analyzer-result.json
 // and D/<manager>/scan-result.json, as `ort ... -o D/<manager>`
@@ -261,6 +273,7 @@ import { escapeInline, renderNoticesSummary } from '../notices/render.mjs';
 import { additionsDifference, loadAdditions } from '../notices/apply-additions.mjs';
 import { lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
 import { changedNoticeFiles, isRefusal, pullRequestTexts, refusedCheatSheet } from '../notices/notices-pr.mjs';
+import { bundleMsix, findMakeappx, MSIX_ARCHES, msixVersion, packMsix, runMakeappx, stageMsix, validateMsixConfig } from '../notices/msix.mjs';
 import { SEVERITIES } from '../topics/licence-classes.mjs';
 import { FORMAT, openTopics } from '../topics/topics.mjs';
 import { isMainModule, LEGATTICE_ROOT, readJson, writeJson, writeText } from '../shared.mjs';
@@ -1591,6 +1604,75 @@ function commandNoticesPullRequest(values, { env, log, vcs }) {
 // commandNoticesPullRequest END *******************************
 
 
+//**************************************************************
+// commandMsix
+//**************************************************************
+/**
+ * The unsigned Microsoft Store package of P for one architecture, from its
+ * settings "msix", with its notices inside (docs/notices.md, 9).
+ */
+function commandMsix(values, { log, msixTools }) {
+    requireOptions(values, ['arch', 'version', 'out']);
+    if (!MSIX_ARCHES.includes(values.arch)) throw new UsageError(`--arch must be ${MSIX_ARCHES.join(' or ')}, not ${values.arch}`);
+    const { root, config } = readSettings(values);
+    let msix;
+    let version;
+    try {
+        msix = validateMsixConfig(config.msix);
+        version = msixVersion(values.version);
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    const makeappx = msixTools.find();
+    if (!makeappx) throw new UsageError('makeappx.exe (Windows SDK) not found: run msix on Windows with the SDK installed');
+    const out = path.resolve(values.out);
+    const dir = `${out}.content`;
+    let files;
+    try {
+        files = stageMsix({ root, msix, notices: config.output.notices, version, arch: values.arch, dir });
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    try {
+        packMsix({ makeappx, dir, files, out, run: msixTools.run });
+    } catch (e) {
+        throw new BlockedError(e.message);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    log(`msix: ${path.basename(out)} (${values.arch}, version ${version}), ${files.length} files, checked inside: ${files.join(', ')}`);
+}
+// commandMsix END *********************************************
+
+
+//**************************************************************
+// commandMsixBundle
+//**************************************************************
+/** One .msixbundle of single-architecture packages (docs/notices.md, 9). */
+function commandMsixBundle(values, { log, msixTools }) {
+    requireOptions(values, ['version', 'packages', 'out']);
+    const packages = values.packages.split(',').map((f) => f.trim()).filter(Boolean).map((f) => path.resolve(f));
+    if (!packages.length) throw new UsageError('--packages: no package given');
+    for (const p of packages) if (!fs.existsSync(p)) throw new UsageError(`--packages: ${p} not found`);
+    let version;
+    try {
+        version = msixVersion(values.version);
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    const makeappx = msixTools.find();
+    if (!makeappx) throw new UsageError('makeappx.exe (Windows SDK) not found: run msix-bundle on Windows with the SDK installed');
+    const out = path.resolve(values.out);
+    try {
+        bundleMsix({ makeappx, packages, version, out, run: msixTools.run });
+    } catch (e) {
+        throw new BlockedError(e.message);
+    }
+    log(`msix-bundle: ${path.basename(out)} (version ${version}) of ${packages.map((p) => path.basename(p)).join(', ')}`);
+}
+// commandMsixBundle END ***************************************
+
+
 const OPTIONS = {
     out: { type: 'string' },
     manager: { type: 'string' },
@@ -1641,6 +1723,8 @@ const OPTIONS = {
     base: { type: 'string' },
     commit: { type: 'string' },
     ref: { type: 'string' },
+    arch: { type: 'string' },
+    packages: { type: 'string' },
 };
 
 
@@ -1656,7 +1740,8 @@ const OPTIONS = {
  * (`cargoMetadata`, for notices), the audit tools' execFile
  * (`auditExec`, for audit), dpkg (`appImageProbes`, for appimage) and
  * git and gh (`vcs`, runVcs, for notices-pull-request) and the cargo-audit
- * install (`cargoAuditInstaller`, for audit --install-tools).
+ * install (`cargoAuditInstaller`, for audit --install-tools) and makeappx
+ * (`msixTools`: find, run; for msix and msix-bundle).
  */
 export async function main(argv, {
     env = process.env,
@@ -1672,6 +1757,7 @@ export async function main(argv, {
     appImageProbes = {},
     vcs = runVcs,
     cargoAuditInstaller = installCargoAudit,
+    msixTools = { find: findMakeappx, run: runMakeappx },
 } = {}) {
     let parsed;
     try {
@@ -1705,6 +1791,8 @@ export async function main(argv, {
         case 'compare-additions': return commandCompareAdditions(values, { env, log });
         case 'notices-pull-request': return commandNoticesPullRequest(values, { env, log, vcs });
         case 'appimage': return commandAppImage(values, { log, probes: appImageProbes });
+        case 'msix': return commandMsix(values, { log, msixTools });
+        case 'msix-bundle': return commandMsixBundle(values, { log, msixTools });
         default: throw new UsageError(`unknown command: ${command ?? '(none)'} -- see the head of ${path.basename(fileURLToPath(import.meta.url))}`);
     }
 }

@@ -108,6 +108,8 @@ and a full example: [scan.md](docs/scan.md#5-called-from-a-products-build). Vers
 > zip for a release ([how](docs/notices.md#61-the-release-files-everything-a-release-attaches-in-one-step)), `audit` runs the audit tools and sorts a product's known
 > vulnerabilities by what blocks a release ([how](docs/notices.md#7-the-vulnerability-audit)), and `appimage` checks a built
 > Linux AppImage against the system packages the product reviewed ([how](docs/notices.md#8-the-check-of-a-built-linux-appimage)).
+> On Windows, `msix` and `msix-bundle` make the product's unsigned Microsoft Store package, with its notices
+> inside ([how](docs/notices.md#9-the-microsoft-store-package-msix)).
 >
 > Legattice reports what the tools find and what people decided. It does not give legal advice;
 > licence decisions stay with a qualified person.

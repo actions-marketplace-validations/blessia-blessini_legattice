@@ -177,6 +177,7 @@ the file is missing — so a typo in the path, or a deleted file, does not go un
 | `advisoryExceptions` | the path of the product's dated exceptions for known vulnerabilities ([7](#7-the-vulnerability-audit)) |
 | `regenerate` | a list of command lines that make the product's notices again, run in its folder; the licence gate shows them when the notices are out of date ([5](#5-the-licence-gate)). Default: `node ../legattice/src/scan/cli.mjs notices --product .` |
 | `output.notices`, `output.data` | paths; default `THIRD-PARTY-NOTICES.md`, `foss/notices.json` |
+| `msix` | the manifest template and the files of the product's Microsoft Store package ([9](#9-the-microsoft-store-package-msix)); only the `msix` command reads it |
 
 **What Legattice cannot see for you.** The settings describe what the product ships; Legattice
 cannot check that they are complete. A component missing from `extraComponents`, a `Cargo.toml` or a
@@ -821,3 +822,56 @@ policy result in `notices.json` passes. The runtime must name the reviewed type2
 package listed but absent, or a bundler part absent, is a warning. Each problem is an error annotation
 (`AppImage check`); the SBOM — one component per package carried, `pkg:deb/ubuntu/<package>@<version>?arch=…`,
 the listed licence, the Ubuntu source archive — is written first, then the run fails on any problem.
+
+## 9. The Microsoft Store package (MSIX)
+
+The Microsoft Store signs an MSIX package itself and accepts it unsigned; an unsigned Windows installer
+(`.exe`, `.msi`) it rejects (policy 10.2.9). On Windows, with the Windows SDK (`makeappx.exe`, which
+GitHub's Windows runners have), the `msix` command packs one unsigned `.msix` per processor
+architecture, and `msix-bundle` combines them into the one `.msixbundle` to upload in Partner Center:
+
+```sh
+node ../legattice/src/scan/cli.mjs msix --product . --arch x64 --version 0.7.51 --out dist/psuctl-x64.msix
+node ../legattice/src/scan/cli.mjs msix --product . --arch arm64 --version 0.7.51 --out dist/psuctl-arm64.msix
+node ../legattice/src/scan/cli.mjs msix-bundle --version 0.7.51 \
+  --packages dist/psuctl-x64.msix,dist/psuctl-arm64.msix --out psuctl_0.7.51.msixbundle
+```
+
+| Option | What |
+|---|---|
+| `--product P` | the product's folder (`msix`; required) |
+| `--arch A` | `x64` or `arm64`: written into the manifest as `ProcessorArchitecture`; the program packed must be built for it |
+| `--version V` | `major[.minor[.patch]]`, numbers up to 65535, no suffix: written as `V.0` (the Store wants revision 0, and a higher version for every upload) |
+| `--out F` | the package (`msix`) or the bundle (`msix-bundle`) |
+| `--packages F1,F2` | `msix-bundle`: the single-architecture packages; their identities must agree but for the architecture |
+| `--config F` | as for `notices` (1) |
+
+The settings name the manifest template and the files to pack:
+
+```json
+"msix": {
+  "manifest": "packaging/msix/Package.appxmanifest",
+  "files": [
+    { "from": "target/release/psuctl.exe", "to": "psuctl.exe" },
+    { "from": "LICENSE", "to": "LICENSE" },
+    { "from": "packaging/msix/Assets", "to": "Assets" }
+  ]
+}
+```
+
+| Field | What |
+|---|---|
+| `msix.manifest` | the product's manifest template. Its `<Identity>` `Name` and `Publisher` are the ones Partner Center assigned (Product management, Product identity); `Version` and `ProcessorArchitecture` are set by the command. It becomes `AppxManifest.xml` in the package |
+| `msix.files` | each `{ "from", "to" }`: a file or a whole folder of the product, and its path inside the package (relative, never `AppxManifest.xml`) |
+
+The notices (`output.notices`) always go into the package, at its root under their own name, unless
+`files` already puts them there; without them nothing is packed. Every source is checked before
+anything is written. The command packs the files with `makeappx pack`, unpacks the package again into a
+temporary folder and checks that every file is inside, byte for byte; it fails on any difference and on
+any `makeappx` error, with its output. `makeappx` validates the manifest itself: for example a
+command-line program's console execution alias (`desktop4:Subsystem="console"`) needs
+`desktop4:SupportsMultipleInstances="true"` on its `<Application>`. `msix-bundle` sets the bundle's
+version (`/bv`), which `makeappx` would otherwise take from the clock.
+
+Each `makeappx` run has a 10-minute limit. The package is unsigned: to install it on a machine of your
+own before the Store does, sign a copy with a certificate whose subject is the manifest's `Publisher`.
