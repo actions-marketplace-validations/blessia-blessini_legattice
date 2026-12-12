@@ -160,10 +160,10 @@ below are those, to find them there.
 | What | Where in Lattice | What happens |
 |---|---|---|
 | the scan | `buildAndTest.yml`, job `foss-scan` | `uses: …/scan.yml@v1` with `block_at`; the results artifact belongs to the build run |
-| notices, gate, audit | `foss-compliance.yml` (called as `foss-compliance-release`), steps 135a–145 | downloads the scan's results (135a), compares the additions (135c, output `changed`), regenerates the notices from them (138a) and uploads them as the artifact `release-notices` (138b), runs the gate (140), runs the audit (145) |
+| notices, gate, audit | `foss-compliance.yml` (called as `foss-compliance-release`), steps 135a–145 | downloads the scan's results (135a), compares the additions (135c, output `changed`), regenerates the notices from them (138a) and uploads them as the artifact `release-notices` (138b), runs the gate (140), runs the audit with `--install-tools` (145) |
 | the AppImage check | `buildAndTest.yml`, steps 391a–392, Linux legs | checks the built AppImage with `appimage` (docs/notices.md, 8) and uploads its SBOM |
 | the SBOMs and the notices on the release | `buildAndTest.yml`, job `release-gate`, steps 963–966 | `release-files` with `--include` for the AppImage SBOMs (2.4) writes the SBOM archive and the notices on every build; step 903.1 copies them among a release's downloads |
-| the pull request | `buildAndTest.yml`, job `notices-to-dev`, step 954 | only when 135c found a change: copies the additions to `foss/`, commits them with the notices (`THIRD-PARTY-NOTICES.md`, `foss/notices.json` and its `embedded` file) to `foss-notices-<sha>`, opens the pull request (into `dev` for a tag) unless one of that branch exists, and explains the repository setting when GitHub refuses |
+| the pull request | `buildAndTest.yml`, job `notices-to-dev`, step 954 | only when 135c found a change: `notices-pull-request` (docs/notices.md, 4.6) with the notices of 138b as `--made`, into `dev` for a tag, else into the built branch |
 | a release with changed additions | `buildAndTest.yml`, job `release-gate` | is not published; the maintainer merges the pull request and builds a new tag |
 
 Lattice calls the commands directly, `node legattice-tool/src/scan/cli.mjs <command> --product .`, from
