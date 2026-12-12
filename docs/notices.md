@@ -741,6 +741,7 @@ reports instead (`--npm-report`, `--cargo-report`): then Legattice runs neither.
 | `--config F` | its settings file; default `P/foss/notices-config.json` |
 | `--npm-report F`, `--cargo-report F` | the tools' JSON reports, when the product ran them; with either, one is expected for each package manager of the settings (`npm`, `cargo`). Without both, Legattice runs the tools |
 | `--block` | for a release: fail on what blocks (below); without it, the command only reports |
+| `--install-tools` | where `cargo audit` does not run and the settings have `cargo`: on Linux x64 (a GitHub runner), download the cargo-audit release Legattice pins by version and SHA-256 (`CARGO_AUDIT_RELEASE` in `src/notices/audit-tools.mjs`) into a temporary folder and run it. No build, no third-party action; a failed install is reported as "not audited" (below). Elsewhere, install cargo-audit yourself |
 | `--today D` | the day exceptions are compared with (`YYYY-MM-DD`); default today |
 
 Every finding gets one status:

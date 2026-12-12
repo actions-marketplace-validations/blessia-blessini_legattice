@@ -36,6 +36,7 @@
 //**************************************************************
 
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -44,6 +45,19 @@ const execFileAsync = promisify(execFile);
 
 /** Time limit per tool run: cargo audit fetches the RustSec database first. */
 export const AUDIT_TIMEOUT_MS = 10 * 60 * 1000;
+/**
+ * The cargo-audit release `audit --install-tools` installs where cargo-audit
+ * is missing: its release binary for Linux x64, pinned by version and SHA-256
+ * (one pin for every product, docs/notices.md 7). Other platforms install
+ * cargo-audit themselves.
+ */
+export const CARGO_AUDIT_RELEASE = Object.freeze({
+    version: '0.22.2',
+    target: 'x86_64-unknown-linux-gnu',
+    sha256: 'ab28a1bdb54db4d5d8ad5981cf1f959410370b3d28250dbd35f6a44248620e39',
+});
+/** Time limit of the download of the cargo-audit release. */
+const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 /** npm audit reads the lock file only, development packages included: the audit decides what ships. */
 const NPM_AUDIT = 'npm audit --json --package-lock-only';
 
@@ -83,10 +97,11 @@ export function findCargoLock(root, manifest) {
  * constant string (Node deprecates arguments next to `shell`, DEP0190).
  * @param {object} config validated settings
  * @param {string} root the product's root folder
+ * @param {string|null} [cargoAudit] a cargo-audit binary to run instead of `cargo audit` (installCargoAudit)
  * @returns {{tools: {ecosystem: string, label: string, file: string, args: string[], shell: boolean, cwd: string}[], errors: string[]}}
  *   errors: a cargo manifest without a lock file
  */
-export function auditTools(config, root) {
+export function auditTools(config, root, cargoAudit = null) {
     const tools = [];
     const errors = [];
     if (config.npm) {
@@ -99,11 +114,63 @@ export function auditTools(config, root) {
         else errors.push(`cargo audit: no Cargo.lock for ${manifest}`);
     }
     for (const lock of [...locks].sort()) {
-        tools.push({ ecosystem: 'cargo', label: `cargo audit (${lock})`, file: 'cargo', args: ['audit', '--json', '--file', lock], shell: false, cwd: path.resolve(root) });
+        // The binary takes its subcommand name first, as cargo passes it.
+        tools.push({ ecosystem: 'cargo', label: `cargo audit (${lock})`, file: cargoAudit ?? 'cargo', args: ['audit', '--json', '--file', lock], shell: false, cwd: path.resolve(root) });
     }
     return { tools, errors };
 }
 // auditTools END **********************************************
+
+
+//**************************************************************
+// installCargoAudit
+//**************************************************************
+/**
+ * audit --install-tools: null when `cargo audit` already runs; else, on
+ * Linux x64, downloads CARGO_AUDIT_RELEASE into `dir`, checks its SHA-256,
+ * unpacks it and returns the binary's path. Never a build, never a
+ * third-party action; with a time limit on each step.
+ * @param {{dir: string, exec?: typeof execFileAsync, download?: (url: string) => Promise<Buffer>,
+ *   platform?: string, arch?: string}} input injectable for tests
+ * @returns {Promise<string|null>}
+ * @throws {Error} when it is missing and cannot be installed (the audit then reports "not audited")
+ */
+export async function installCargoAudit({ dir, exec = execFileAsync, download = downloadBytes, platform = process.platform, arch = process.arch }) {
+    try {
+        await exec('cargo', ['audit', '--version'], { timeout: 60 * 1000 });
+        return null;
+    } catch {
+        // Not installed: install it below.
+    }
+    const { version, target, sha256 } = CARGO_AUDIT_RELEASE;
+    if (platform !== 'linux' || arch !== 'x64') throw new Error(`cargo-audit is not installed, and --install-tools has a release only for Linux x64 (here: ${platform} ${arch})`);
+    const name = `cargo-audit-${target}-v${version}`;
+    const url = `https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${version}/${name}.tgz`;
+    const bytes = await download(url);
+    const actual = crypto.createHash('sha256').update(bytes).digest('hex');
+    if (actual !== sha256) throw new Error(`cargo-audit ${version}: the download has SHA-256 ${actual}, not the pinned ${sha256}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const archive = path.join(dir, `${name}.tgz`);
+    fs.writeFileSync(archive, bytes);
+    await exec('tar', ['-xzf', archive, '-C', dir], { timeout: 60 * 1000 });
+    const binary = path.join(dir, name, 'cargo-audit');
+    if (!fs.existsSync(binary)) throw new Error(`cargo-audit ${version}: ${name}.tgz holds no ${name}/cargo-audit`);
+    fs.chmodSync(binary, 0o755);
+    return binary;
+}
+// installCargoAudit END ***************************************
+
+
+//**************************************************************
+// downloadBytes
+//**************************************************************
+/** A URL's body, with a time limit; fails on a status other than 2xx. */
+async function downloadBytes(url) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS), redirect: 'follow' });
+    if (!response.ok) throw new Error(`download of ${url} failed: HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+}
+// downloadBytes END *******************************************
 
 
 //**************************************************************

@@ -173,7 +173,8 @@
 //                                        (SBOMs the product made itself),
 //                                        and a copy of P's notices.
 //   audit   --product P [--config F] [--npm-report F]
-//           [--cargo-report F] [--block] [--today YYYY-MM-DD]
+//           [--cargo-report F] [--block] [--install-tools]
+//           [--today YYYY-MM-DD]
 //                                        the vulnerability audit: the
 //                                        reports of npm audit --json and
 //                                        cargo audit --json against P's
@@ -183,6 +184,9 @@
 //                                        itself, on the lock files of P's
 //                                        settings. Reports only, unless
 //                                        --block (a release).
+//                                        --install-tools: installs the
+//                                        pinned cargo-audit release when
+//                                        missing (Linux x64).
 //   compare-additions --product P --scanned F [--config F]
 //                                        whether a scan's notice-additions
 //                                        .json F says what P's committed
@@ -250,7 +254,7 @@ import { collect, CONFIG_FILE, outputFiles, platformLabels, platformTargets, ren
 import { buildSbom, sbomFiles } from '../notices/sbom.mjs';
 import { checkZipName, zipFiles } from '../notices/zip.mjs';
 import { AUDIT_ECOSYSTEMS, evaluateFindings, findingLabel, parseCargoAudit, parseNpmAudit, renderAuditSummary, validateAdvisoryExceptions } from '../notices/audit.mjs';
-import { auditTools, runAuditTools } from '../notices/audit-tools.mjs';
+import { auditTools, installCargoAudit, runAuditTools } from '../notices/audit-tools.mjs';
 import { bundlerParts, debianArch, inventoryAppImage, readRuntimeCommit, validateBundleFiles } from '../notices/appimage.mjs';
 import { validateSystemPackages, validateSystemPackagesConfig } from '../notices/system-packages.mjs';
 import { escapeInline, renderNoticesSummary } from '../notices/render.mjs';
@@ -1272,7 +1276,7 @@ function commandReleaseFiles(values, { log }) {
  * vulnerable shipped component without a valid exception fails, and so does
  * a report that is missing or unreadable.
  */
-async function commandAudit(values, { env, log, today, auditExec }) {
+async function commandAudit(values, { env, log, today, auditExec, cargoAuditInstaller }) {
     const { root, config } = readSettings(values);
     const data = noticesDataOf(root, config);
     const block = values.block === true;
@@ -1296,7 +1300,16 @@ async function commandAudit(values, { env, log, today, auditExec }) {
     };
     const reports = [];
     if (values['npm-report'] === undefined && values['cargo-report'] === undefined) {
-        const { tools, errors: missing } = auditTools(config, root);
+        let cargoAudit = null;
+        if (values['install-tools'] && config.cargo) {
+            try {
+                cargoAudit = await cargoAuditInstaller({ dir: path.join(os.tmpdir(), 'legattice-tools'), ...(auditExec ? { exec: auditExec } : {}) });
+                if (cargoAudit) log(`audit: installed ${cargoAudit}`);
+            } catch (e) {
+                errors.push(`cargo audit: ${e.message}`);
+            }
+        }
+        const { tools, errors: missing } = auditTools(config, root, cargoAudit);
         const ran = await runAuditTools(tools, auditExec);
         errors.push(...missing, ...ran.errors);
         reports.push(...ran.reports);
@@ -1623,6 +1636,7 @@ const OPTIONS = {
     target: { type: 'string' },
     locks: { type: 'string' },
     'require-scan': { type: 'boolean' },
+    'install-tools': { type: 'boolean' },
     made: { type: 'string' },
     base: { type: 'string' },
     commit: { type: 'string' },
@@ -1641,7 +1655,8 @@ const OPTIONS = {
  * clone is (`legatticeDir`, for findLedger), `cargo metadata`
  * (`cargoMetadata`, for notices), the audit tools' execFile
  * (`auditExec`, for audit), dpkg (`appImageProbes`, for appimage) and
- * git and gh (`vcs`, runVcs, for notices-pull-request).
+ * git and gh (`vcs`, runVcs, for notices-pull-request) and the cargo-audit
+ * install (`cargoAuditInstaller`, for audit --install-tools).
  */
 export async function main(argv, {
     env = process.env,
@@ -1656,6 +1671,7 @@ export async function main(argv, {
     auditExec = undefined,
     appImageProbes = {},
     vcs = runVcs,
+    cargoAuditInstaller = installCargoAudit,
 } = {}) {
     let parsed;
     try {
@@ -1685,7 +1701,7 @@ export async function main(argv, {
         case 'gate': return commandGate(values, { env, log });
         case 'sbom': return commandSbom(values, { log });
         case 'release-files': return commandReleaseFiles(values, { log });
-        case 'audit': return commandAudit(values, { env, log, today, auditExec });
+        case 'audit': return commandAudit(values, { env, log, today, auditExec, cargoAuditInstaller });
         case 'compare-additions': return commandCompareAdditions(values, { env, log });
         case 'notices-pull-request': return commandNoticesPullRequest(values, { env, log, vcs });
         case 'appimage': return commandAppImage(values, { log, probes: appImageProbes });

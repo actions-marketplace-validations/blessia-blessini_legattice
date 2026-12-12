@@ -43,7 +43,9 @@ import { promisify } from 'node:util';
 
 import { main } from '../../src/scan/cli.mjs';
 import { LEGATTICE_ROOT } from '../../src/shared.mjs';
-import { AUDIT_TIMEOUT_MS, auditTools, findCargoLock, runAuditTool, runAuditTools } from '../../src/notices/audit-tools.mjs';
+import {
+    AUDIT_TIMEOUT_MS, auditTools, CARGO_AUDIT_RELEASE, findCargoLock, installCargoAudit, runAuditTool, runAuditTools,
+} from '../../src/notices/audit-tools.mjs';
 
 const SRC = path.join(LEGATTICE_ROOT, 'src', 'notices', 'audit-tools.mjs');
 const NPM = { ecosystem: 'npm', label: 'npm audit', file: 'npm audit --json --package-lock-only', args: [], shell: true, cwd: '/repo' };
@@ -235,5 +237,48 @@ describe('audit command without reports', () => {
             /1 report\(s\) missing or unreadable/,
         );
         assert.ok(logged.includes('::error title=Vulnerability audit incomplete::cargo audit (Cargo.lock) failed: error: no such command: `audit`'));
+    });
+
+    it('--install-tools runs the installed cargo-audit binary; a failed install is "not audited"', async () => {
+        const calls = [];
+        const auditExec = async (file, args) => {
+            calls.push(file);
+            return { stdout: file === '/tools/cargo-audit' ? '{"vulnerabilities":{"list":[]},"warnings":{}}' : '{"auditReportVersion":2,"vulnerabilities":{}}' };
+        };
+        await main(['audit', '--product', product, '--today', '2026-12-11', '--install-tools'],
+            { env: {}, log: (l) => logged.push(l), auditExec, cargoAuditInstaller: async () => '/tools/cargo-audit' });
+        assert.deepEqual(calls, ['npm audit --json --package-lock-only', '/tools/cargo-audit']);
+        assert.ok(logged.includes('audit: installed /tools/cargo-audit'));
+        await assert.rejects(main(['audit', '--product', product, '--today', '2026-12-11', '--install-tools', '--block'],
+            { env: {}, log: (l) => logged.push(l), auditExec: async (file) => {
+                if (file === 'cargo') throw Object.assign(new Error('spawn'), { stdout: '', stderr: 'error: no such command: `audit`\n' });
+                return { stdout: '{"auditReportVersion":2,"vulnerabilities":{}}' };
+            }, cargoAuditInstaller: async () => { throw new Error('no network'); } }), /missing or unreadable/);
+        assert.ok(logged.some((l) => l.includes('cargo audit: no network')), logged.join('\n'));
+    });
+});
+
+
+describe('installCargoAudit', () => {
+    let dir;
+    beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'legattice-install-')); });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const missing = async (file) => { if (file === 'cargo') throw new Error('no such command'); return { stdout: '' }; };
+
+    it('installs nothing when cargo audit runs', async () => {
+        assert.equal(await installCargoAudit({ dir, exec: async () => ({ stdout: 'cargo-audit 0.22.2' }), download: async () => { throw new Error('not called'); } }), null);
+    });
+
+    it('downloads the pinned release on Linux x64 and refuses one with another SHA-256', async () => {
+        const urls = [];
+        await assert.rejects(installCargoAudit({ dir, exec: missing, platform: 'linux', arch: 'x64', download: async (url) => { urls.push(url); return Buffer.from('not the release'); } }),
+            /the download has SHA-256 [0-9a-f]{64}, not the pinned ab28a1bd/);
+        assert.deepEqual(urls, [`https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_RELEASE.version}/cargo-audit-x86_64-unknown-linux-gnu-v${CARGO_AUDIT_RELEASE.version}.tgz`]);
+        assert.deepEqual(fs.readdirSync(dir), [], 'nothing written for a wrong download');
+    });
+
+    it('refuses other platforms without downloading', async () => {
+        await assert.rejects(installCargoAudit({ dir, exec: missing, platform: 'win32', arch: 'x64', download: async () => { throw new Error('not called'); } }),
+            /only for Linux x64 \(here: win32 x64\)/);
     });
 });
