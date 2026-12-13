@@ -458,9 +458,29 @@ export function renderNoticesSummary({ outcome = null, failed = null, notes = []
  */
 export function remakeSteps({ commands, files }) {
     return [
-        'In any terminal, in the product\'s folder (the top folder of its clone), on this branch:', '',
+        REMAKE_WHERE, '',
         '```sh', ...commands, '```', '',
         `and commit ${files.map((f) => `\`${String(f).replace(/`/g, "'")}\``).join(', ')}.`, '',
     ];
 }
 // remakeSteps END *********************************************
+
+
+/** Where the product's "regenerate" commands run — the same words in the summary and the annotation. */
+const REMAKE_WHERE = 'In any terminal, in the product\'s folder (the top folder of its clone), on this branch:';
+
+
+//**************************************************************
+// remakeText
+//**************************************************************
+/**
+ * The same cheat sheet as remakeSteps, as plain text for the error annotation
+ * (LGT-REQ-30): GitHub shows annotations at the top of the run's page, above
+ * every job summary, where a person looks first; an annotation is no Markdown.
+ * @param {{commands: string[], files: string[]}} remake
+ * @returns {string} lines joined with "\n"
+ */
+export function remakeText({ commands, files }) {
+    return [REMAKE_WHERE, ...commands, `and commit ${files.join(', ')}.`].join('\n');
+}
+// remakeText END **********************************************

@@ -46,7 +46,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { BlockedError, main, UsageError } from '../../src/scan/cli.mjs';
+import { BlockedError, errorAnnotation, main, UsageError } from '../../src/scan/cli.mjs';
 import { renderNoticesSummary } from '../../src/notices/render.mjs';
 import { introParagraphs, licenceTypes, productIsGplFamily, validateConfig, validateExtraComponents } from '../../src/notices/notices.mjs';
 
@@ -180,6 +180,23 @@ describe('notices command (serialport 4.8.1, MPL-2.0)', () => {
         assert.match(parts[0], /\*\*Result:\*\* wrote THIRD-PARTY-NOTICES\.md and foss\/notices\.json \(2 components\)/);
         assert.match(parts[1], /\*\*Result:\*\* THIRD-PARTY-NOTICES\.md and foss\/notices\.json are up to date \(2 components\)/);
         assert.match(parts[2], /\*\*Failed:\*\* out of date: THIRD-PARTY-NOTICES\.md/);
+    });
+
+    it('puts the regenerate commands into the error annotation too, line by line (LGT-REQ-30)', async () => {
+        await run();
+        fs.appendFileSync(path.join(product, 'THIRD-PARTY-NOTICES.md'), 'edited\n');
+        const stale = await run('--check').then(() => null, (e) => e);
+        const line = errorAnnotation(stale);
+        assert.match(line, /^::error title=Legattice::out of date: THIRD-PARTY-NOTICES\.md/);
+        assert.doesNotMatch(line, /\n/, 'one workflow command: line breaks escaped');
+        const text = line.replace(/^::error title=Legattice::/, '').replaceAll('%0A', '\n').replaceAll('%0D', '\r').replaceAll('%25', '%');
+        assert.match(text, /\n\nIn any terminal, in the product's folder \(the top folder of its clone\), on this branch:\n/);
+        assert.match(text, /\nnode \.\.\/legattice\/src\/scan\/cli\.mjs notices --product \.\n/, 'the default regenerate command');
+        assert.match(text, /\nand commit THIRD-PARTY-NOTICES\.md, foss\/notices\.json\.$/);
+        // Any other blocked or usage error keeps its message alone; an unexpected one its stack.
+        assert.equal(errorAnnotation(new BlockedError('2 topics undecided')), '::error title=Legattice::2 topics undecided');
+        assert.equal(errorAnnotation(new UsageError('no --product')), '::error title=Legattice::no --product');
+        assert.match(errorAnnotation(new Error('boom')), /^::error title=Legattice::Error: boom%0A {4}at /);
     });
 
     it('writes under --out-dir and leaves the product alone', async () => {
