@@ -98,7 +98,7 @@ node ../legattice/src/scan/cli.mjs notices --product .
 | `--config F` | its settings file; default `P/foss/notices-config.json` |
 | `--additions F` | a notice-additions.json other than the one the settings name, e.g. a scan's fresh one. The introduction of `THIRD-PARTY-NOTICES.md` names its inputs; it still names the path under `additions` in the settings, not `F`, so the notices do not change with where the file came from |
 | `--out-dir D` | write under `D` instead of `P` |
-| `--check` | write nothing; fail when the product's committed files differ (a check for CI, continuous integration: the builds that run on every push) |
+| `--check` | write nothing; fail when the product's committed files differ (a check for CI, continuous integration: the builds that run on every push). The failure says how to make them again — the settings' `regenerate` commands and the files to commit — in the job summary and in the error annotation, which GitHub shows at the top of the run's page (LGT-REQ-30) |
 | `--require-scan` | fail, before writing, unless the scan that made the notice additions read the product's lock files as they are now ([4.5](#45-were-these-lock-files-scanned)) |
 
 It needs the package sources on disk: for Cargo, `cargo` on the PATH (`cargo metadata` downloads what

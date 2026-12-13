@@ -269,7 +269,7 @@ import { AUDIT_ECOSYSTEMS, evaluateFindings, findingLabel, parseCargoAudit, pars
 import { auditTools, installCargoAudit, runAuditTools } from '../notices/audit-tools.mjs';
 import { bundlerParts, debianArch, inventoryAppImage, readRuntimeCommit, validateBundleFiles } from '../notices/appimage.mjs';
 import { validateSystemPackages, validateSystemPackagesConfig } from '../notices/system-packages.mjs';
-import { escapeInline, renderNoticesSummary } from '../notices/render.mjs';
+import { escapeInline, remakeText, renderNoticesSummary } from '../notices/render.mjs';
 import { additionsDifference, loadAdditions } from '../notices/apply-additions.mjs';
 import { lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
 import { changedNoticeFiles, isRefusal, pullRequestTexts, refusedCheatSheet } from '../notices/notices-pr.mjs';
@@ -288,13 +288,36 @@ export class UsageError extends Error {}
 /** Undecided topics at the block level: the run fails, printed without a stack. */
 export class BlockedError extends Error {}
 
-/** The product's committed notices differ (notices --check): the summary says how to make them again. */
+/** An error the user can correct (UsageError, BlockedError): reported by its message, without a stack. */
+const isUserError = (e) => e instanceof UsageError || e instanceof BlockedError;
+
+/** The product's committed notices differ (notices --check): the summary and the annotation say how to make them again. */
 class StaleError extends BlockedError {
     constructor(message, remake) {
         super(message);
         this.remake = remake;
     }
 }
+
+
+//**************************************************************
+// errorAnnotation
+//**************************************************************
+/**
+ * The error annotation a failed command ends with. An error the user can
+ * correct shows its message, any other error its stack. Out-of-date notices
+ * also carry the commands that make them again (LGT-REQ-30): the annotation
+ * is shown at the top of the run's page, the job summary far below.
+ * @param {unknown} e
+ * @returns {string} the workflow command
+ */
+export function errorAnnotation(e) {
+    const text = isUserError(e) ? e.message : e?.stack ?? String(e);
+    const remake = e instanceof StaleError && e.remake ? `\n\n${remakeText(e.remake)}` : '';
+    return annotation('error', 'Legattice', text + remake);
+}
+// errorAnnotation END *****************************************
+
 
 /** A folder option (--ledger by default, --unpacked) must name an existing folder, not a file. */
 function requireFolder(dir, what = 'the ledger folder') {
@@ -1023,7 +1046,7 @@ async function commandNotices(values, { env, log, today, cargoMetadata }) {
     try {
         outcome = await makeNotices(values, { log, say, today, cargoMetadata });
     } catch (e) {
-        failed = e instanceof UsageError || e instanceof BlockedError ? e.message : String(e?.message ?? e);
+        failed = isUserError(e) ? e.message : String(e?.message ?? e);
         if (e instanceof StaleError) remake = e.remake;
         throw e;
     } finally {
@@ -1801,7 +1824,7 @@ export async function main(argv, {
 
 if (isMainModule(import.meta.url)) {
     main(process.argv.slice(2)).catch((e) => {
-        console.error(annotation('error', 'Legattice', e instanceof UsageError || e instanceof BlockedError ? e.message : e.stack));
+        console.error(errorAnnotation(e));
         process.exitCode = 1;
     });
 }
