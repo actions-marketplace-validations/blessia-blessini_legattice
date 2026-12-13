@@ -81,6 +81,9 @@ function sameNoticesData(made, committed) {
  * `madeDir`, as `notices --out-dir` writes them) compared with the
  * committed one, and the notice additions -- by content and by the lock
  * files the scan read (source.locks), not by the rest of `source`.
+ * When the additions change, notices.json changes with them: its
+ * `additionsSource` is the additions' `source`, and `notices --check`
+ * compares the whole file.
  * @param {{root: string, madeDir: string, outputs: string[], dataFile: string,
  *   additionsFile: string, committed: object|null, scanned: object}} input
  *   outputs: relative paths (outputFiles); dataFile: the notices.json among them
@@ -88,6 +91,8 @@ function sameNoticesData(made, committed) {
  * @throws {Error} when a made file is missing
  */
 export function changedNoticeFiles({ root, madeDir, outputs, dataFile, additionsFile, committed, scanned }) {
+    const locks = (data) => canonicalJson(data?.source?.locks ?? null);
+    const additionsChanged = !committed || !additionsDifference(committed, scanned).equal || locks(committed) !== locks(scanned);
     const changed = [];
     for (const rel of outputs) {
         const made = path.join(madeDir, rel);
@@ -96,11 +101,10 @@ export function changedNoticeFiles({ root, madeDir, outputs, dataFile, additions
         const madeText = fs.readFileSync(made, 'utf8');
         const committedText = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
         const same = committedText !== null
-            && (rel === dataFile ? sameNoticesData(madeText, committedText) : sameText(madeText, committedText));
+            && (rel === dataFile ? !additionsChanged && sameNoticesData(madeText, committedText) : sameText(madeText, committedText));
         if (!same) changed.push(rel);
     }
-    const locks = (data) => canonicalJson(data?.source?.locks ?? null);
-    if (!committed || !additionsDifference(committed, scanned).equal || locks(committed) !== locks(scanned)) changed.push(additionsFile);
+    if (additionsChanged) changed.push(additionsFile);
     return changed;
 }
 // changedNoticeFiles END **************************************

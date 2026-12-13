@@ -575,7 +575,10 @@ What it does:
    every scan does not count: `additionsSource` in `notices.json`, the rest of `source` in the
    additions, line ends, the order of keys. What does count: the notices' text and data, the additions'
    content (as in 4.4), and the lock files the scan read (`source.locks`, 4.5) — so after a lock file
-   changed, the pull request brings the new record even when the notices are the same. It writes the
+   changed, the pull request brings the new record even when the notices are the same. When the
+   additions count as changed, `notices.json` does too and comes along: its `additionsSource` is the
+   additions' `source`, and `notices --check` compares the whole file (before 1.3.1 it stayed behind
+   after a lock-only change, and the next `--check` failed). It writes the
    GitHub output `changed` (`true` / `false`); nothing changed: it stops there.
 2. **One pull request per scanned commit:** it looks for a pull request of the branch
    `foss-notices-<commit>` into `B` in any state — open, merged or closed — and opens none if there is

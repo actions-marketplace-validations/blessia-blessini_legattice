@@ -136,7 +136,24 @@ describe('notices-pull-request command', () => {
         answers['gh pr'] = { status: 0, stdout: 'OPEN https://github.com/o/p/pull/9\n', stderr: '' }; // the list finds one
         await run();
         assert.equal(changed(), 'changed=true');
-        assert.ok(logs.includes('notices-pull-request: different from dev: foss/THIRD-PARTY-NOTICES.md, foss/notice-additions.json'), logs.join('\n'));
+        assert.ok(logs.includes('notices-pull-request: different from dev: foss/THIRD-PARTY-NOTICES.md, foss/notices.json, foss/notice-additions.json'), logs.join('\n'));
+    });
+
+    it('brings notices.json with the additions when only a scanned lock file changed (its additionsSource names the locks)', async () => {
+        // A version bump: same notices, same additions, a new Cargo.lock. notices --check compares
+        // the whole notices.json, so leaving it behind would fail the next check (and a tag build).
+        fs.writeFileSync(scanned, additions([addition('LT-0000000001')], { date: '2026-12-12', locks: [{ file: 'Cargo.lock', sha256: 'b'.repeat(64) }] }));
+        const fake = vcs;
+        const opening = (file, args, opts) => {
+            const r = fake(file, args, opts);
+            return file === 'gh' ? { status: 0, stdout: args[1] === 'create' ? 'https://github.com/o/p/pull/10\n' : '', stderr: '' } : r;
+        };
+        await main(['notices-pull-request', '--product', product, '--made', made, '--scanned', scanned, '--base', 'dev', '--commit', COMMIT, '--ref', 'dev'],
+            { env: env(), log: (l) => logs.push(l), vcs: opening });
+        assert.equal(changed(), 'changed=true');
+        assert.ok(calls.includes('git add -- foss/notices.json foss/notice-additions.json'), calls.join('\n'));
+        assert.equal(fs.readFileSync(path.join(product, 'foss', 'notices.json'), 'utf8'), fs.readFileSync(path.join(made, 'foss', 'notices.json'), 'utf8'));
+        assert.equal(fs.readFileSync(path.join(product, 'foss', 'THIRD-PARTY-NOTICES.md'), 'utf8'), '# Notices\r\n\r\nx 1.0\r\n');
     });
 
     it('reuses a pull request of the branch in any state: no branch, no second pull request', async () => {
