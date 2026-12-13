@@ -190,9 +190,10 @@ describe('notices command (serialport 4.8.1, MPL-2.0)', () => {
         assert.match(line, /^::error title=Legattice::out of date: THIRD-PARTY-NOTICES\.md/);
         assert.doesNotMatch(line, /\n/, 'one workflow command: line breaks escaped');
         const text = line.replace(/^::error title=Legattice::/, '').replaceAll('%0A', '\n').replaceAll('%0D', '\r').replaceAll('%25', '%');
-        assert.match(text, /\n\nIn any terminal, in the product's folder \(the top folder of its clone\), on this branch:\n/);
-        assert.match(text, /\nnode \.\.\/legattice\/src\/scan\/cli\.mjs notices --product \.\n/, 'the default regenerate command');
-        assert.match(text, /\nand commit THIRD-PARTY-NOTICES\.md, foss\/notices\.json\.$/);
+        // The commands stand apart, between blank lines, as the summary's code block does.
+        assert.match(text, /\n\nIn any terminal, in the product's folder \(the top folder of its clone\), on this branch:\n\n/);
+        assert.match(text, /\n\nnode \.\.\/legattice\/src\/scan\/cli\.mjs notices --product \.\n\n/, 'the default regenerate command');
+        assert.match(text, /\n\nand commit THIRD-PARTY-NOTICES\.md, foss\/notices\.json\.$/);
         // Any other blocked or usage error keeps its message alone; an unexpected one its stack.
         assert.equal(errorAnnotation(new BlockedError('2 topics undecided')), '::error title=Legattice::2 topics undecided');
         assert.equal(errorAnnotation(new UsageError('no --product')), '::error title=Legattice::no --product');

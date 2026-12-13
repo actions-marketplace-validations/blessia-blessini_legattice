@@ -460,7 +460,7 @@ export function remakeSteps({ commands, files }) {
     return [
         REMAKE_WHERE, '',
         '```sh', ...commands, '```', '',
-        `and commit ${files.map((f) => `\`${String(f).replace(/`/g, "'")}\``).join(', ')}.`, '',
+        commitLine(files, (f) => `\`${String(f).replace(/`/g, "'")}\``), '',
     ];
 }
 // remakeSteps END *********************************************
@@ -468,6 +468,9 @@ export function remakeSteps({ commands, files }) {
 
 /** Where the product's "regenerate" commands run — the same words in the summary and the annotation. */
 const REMAKE_WHERE = 'In any terminal, in the product\'s folder (the top folder of its clone), on this branch:';
+
+/** The files to commit after the commands, each written by `quote` — the same words in both forms. */
+const commitLine = (files, quote) => `and commit ${files.map(quote).join(', ')}.`;
 
 
 //**************************************************************
@@ -481,6 +484,6 @@ const REMAKE_WHERE = 'In any terminal, in the product\'s folder (the top folder 
  * @returns {string} lines joined with "\n"
  */
 export function remakeText({ commands, files }) {
-    return [REMAKE_WHERE, ...commands, `and commit ${files.join(', ')}.`].join('\n');
+    return [REMAKE_WHERE, '', ...commands, '', commitLine(files, String)].join('\n');
 }
 // remakeText END **********************************************
