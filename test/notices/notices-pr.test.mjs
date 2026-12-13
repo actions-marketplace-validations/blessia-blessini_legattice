@@ -101,6 +101,19 @@ describe('notices-pull-request command', () => {
     };
     const data = (extra) => JSON.stringify({ format: 1, product: { name: 'demo' }, components: [], ...extra });
     const additions = (list, source) => JSON.stringify({ format: 1, source, additions: list });
+    /** A run whose gh finds no pull request and opens one. */
+    const runOpening = () => main(['notices-pull-request', '--product', product, '--made', made, '--scanned', scanned, '--base', 'dev', '--commit', COMMIT, '--ref', 'dev'],
+        { env: env(), log: (l) => logs.push(l), vcs: (file, args, opts) => {
+            const r = vcs(file, args, opts);
+            return file === 'gh' ? { status: 0, stdout: args[1] === 'create' ? 'https://github.com/o/p/pull/10\n' : '', stderr: '' } : r;
+        } });
+    /** notices.json and the additions committed as the scan made them; the unchanged notices text untouched. */
+    const assertBothBrought = () => {
+        assert.equal(changed(), 'changed=true');
+        assert.ok(calls.includes('git add -- foss/notices.json foss/notice-additions.json'), calls.join('\n'));
+        assert.equal(fs.readFileSync(path.join(product, 'foss', 'notices.json'), 'utf8'), fs.readFileSync(path.join(made, 'foss', 'notices.json'), 'utf8'));
+        assert.equal(fs.readFileSync(path.join(product, 'foss', 'THIRD-PARTY-NOTICES.md'), 'utf8'), '# Notices\r\n\r\nx 1.0\r\n');
+    };
     const changed = () => fs.readFileSync(path.join(base, 'github-output'), 'utf8').trim().split('\n').at(-1);
     const summary = () => fs.readFileSync(path.join(base, 'summary.md'), 'utf8');
 
@@ -112,7 +125,7 @@ describe('notices-pull-request command', () => {
         put(product, 'foss/notices-config.json', JSON.stringify({ format: 1, product: { name: 'demo' }, cargo: { manifests: ['Cargo.toml'] }, additions: 'foss/notice-additions.json', output: { notices: 'foss/THIRD-PARTY-NOTICES.md', data: 'foss/notices.json' } }));
         // Committed: made by an earlier scan; the made ones differ only where a new scan always differs.
         put(product, 'foss/THIRD-PARTY-NOTICES.md', '# Notices\r\n\r\nx 1.0\r\n');
-        put(product, 'foss/notices.json', data({ additionsSource: { date: '2026-12-07' } }));
+        put(product, 'foss/notices.json', data({ additionsSource: { date: '2026-12-07', locks: LOCKS } })); // = the additions' source
         put(product, 'foss/notice-additions.json', additions([addition('LT-0000000001')], { date: '2026-12-07', locks: LOCKS }));
         put(made, 'foss/THIRD-PARTY-NOTICES.md', '# Notices\n\nx 1.0\n');
         put(made, 'foss/notices.json', data({ additionsSource: { date: '2026-12-12', run: 'r' } }));
@@ -143,17 +156,25 @@ describe('notices-pull-request command', () => {
         // A version bump: same notices, same additions, a new Cargo.lock. notices --check compares
         // the whole notices.json, so leaving it behind would fail the next check (and a tag build).
         fs.writeFileSync(scanned, additions([addition('LT-0000000001')], { date: '2026-12-12', locks: [{ file: 'Cargo.lock', sha256: 'b'.repeat(64) }] }));
-        const fake = vcs;
-        const opening = (file, args, opts) => {
-            const r = fake(file, args, opts);
-            return file === 'gh' ? { status: 0, stdout: args[1] === 'create' ? 'https://github.com/o/p/pull/10\n' : '', stderr: '' } : r;
-        };
-        await main(['notices-pull-request', '--product', product, '--made', made, '--scanned', scanned, '--base', 'dev', '--commit', COMMIT, '--ref', 'dev'],
-            { env: env(), log: (l) => logs.push(l), vcs: opening });
-        assert.equal(changed(), 'changed=true');
-        assert.ok(calls.includes('git add -- foss/notices.json foss/notice-additions.json'), calls.join('\n'));
-        assert.equal(fs.readFileSync(path.join(product, 'foss', 'notices.json'), 'utf8'), fs.readFileSync(path.join(made, 'foss', 'notices.json'), 'utf8'));
-        assert.equal(fs.readFileSync(path.join(product, 'foss', 'THIRD-PARTY-NOTICES.md'), 'utf8'), '# Notices\r\n\r\nx 1.0\r\n');
+        await runOpening();
+        assertBothBrought();
+    });
+
+    it('repairs a notices.json left behind: its additionsSource is not the committed additions\' source', async () => {
+        // The state an earlier pull request left (before 1.3.1): additions with the new lock,
+        // notices.json still naming the old one. The scan sees the same additions and notices.
+        const newLocks = [{ file: 'Cargo.lock', sha256: 'b'.repeat(64) }];
+        put(product, 'foss/notice-additions.json', additions([addition('LT-0000000001')], { date: '2026-12-08', locks: newLocks }));
+        fs.writeFileSync(scanned, additions([addition('LT-0000000001')], { date: '2026-12-12', locks: newLocks }));
+        await runOpening();
+        assertBothBrought();
+        assert.equal(fs.readFileSync(path.join(product, 'foss', 'notice-additions.json'), 'utf8'), fs.readFileSync(scanned, 'utf8'));
+    });
+
+    it('counts a committed notices.json that is no JSON as out of date, with the additions', async () => {
+        put(product, 'foss/notices.json', '{ broken');
+        await runOpening();
+        assertBothBrought();
     });
 
     it('reuses a pull request of the branch in any state: no branch, no second pull request', async () => {

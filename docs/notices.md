@@ -578,7 +578,9 @@ What it does:
    changed, the pull request brings the new record even when the notices are the same. When the
    additions count as changed, `notices.json` does too and comes along: its `additionsSource` is the
    additions' `source`, and `notices --check` compares the whole file (before 1.3.1 it stayed behind
-   after a lock-only change, and the next `--check` failed). It writes the
+   after a lock-only change, and the next `--check` failed). A committed `notices.json` whose
+   `additionsSource` is not the committed additions' `source` — left behind that way — counts as changed
+   too, and both files come again from the scan (since 1.3.2). It writes the
    GitHub output `changed` (`true` / `false`); nothing changed: it stops there.
 2. **One pull request per scanned commit:** it looks for a pull request of the branch
    `foss-notices-<commit>` into `B` in any state — open, merged or closed — and opens none if there is
