@@ -70,11 +70,17 @@
 //            [--product-repository R] [--product-ref REF]
 //                                        store.json for the store this
 //                                        run leaves behind
+//   locks    --product P --out F         F: every lock file of the
+//                                        product in folder P with its
+//                                        SHA-256 (src/notices/locks.mjs)
 //   topics   --scanner-dir D --managers F --out-dir D
 //            [--ledger L] [--today YYYY-MM-DD]
 //            [--block-at none|high|medium|low]
 //            [--product-repository R] [--product-ref REF]
 //            [--legattice-commit SHA] [--ledger-commit SHA]
+//            [--locks F]                 (F, from locks: recorded in
+//                                        notice-additions.json as
+//                                        source.locks)
 //                                        D/topics.json + D/topics.md:
 //                                        what a person must decide,
 //                                        after the decisions in the
@@ -124,7 +130,7 @@
 // by hand: this file by its path):
 //
 //   notices --product P [--config F] [--additions F] [--out-dir D]
-//           [--check] [--today YYYY-MM-DD]
+//           [--check] [--require-scan] [--today YYYY-MM-DD]
 //                                        THIRD-PARTY-NOTICES.md and
 //                                        notices.json of the product in
 //                                        folder P (src/notices/), as its
@@ -136,7 +142,10 @@
 //                                        fresh one). Written under D
 //                                        (default P); --check writes
 //                                        nothing and fails when the
-//                                        product's files differ.
+//                                        product's files differ;
+//                                        --require-scan fails unless the
+//                                        notice additions' scan read the
+//                                        product's lock files as they are.
 //   gate    --product P [--config F] [--block]
 //                                        the licence gate: fails when a
 //                                        component or system package of
@@ -164,7 +173,8 @@
 //                                        (SBOMs the product made itself),
 //                                        and a copy of P's notices.
 //   audit   --product P [--config F] [--npm-report F]
-//           [--cargo-report F] [--block] [--today YYYY-MM-DD]
+//           [--cargo-report F] [--block] [--install-tools]
+//           [--today YYYY-MM-DD]
 //                                        the vulnerability audit: the
 //                                        reports of npm audit --json and
 //                                        cargo audit --json against P's
@@ -174,11 +184,28 @@
 //                                        itself, on the lock files of P's
 //                                        settings. Reports only, unless
 //                                        --block (a release).
+//                                        --install-tools: installs the
+//                                        pinned cargo-audit release when
+//                                        missing (Linux x64).
 //   compare-additions --product P --scanned F [--config F]
 //                                        whether a scan's notice-additions
 //                                        .json F says what P's committed
 //                                        one says, by content; GitHub
 //                                        output "changed" (true | false).
+//   notices-pull-request --product P --made D --scanned F --base B
+//           --commit SHA [--ref NAME] [--config F]
+//                                        after a scan, in the product's
+//                                        job: when the notices made under
+//                                        D (notices --out-dir D) or the
+//                                        scan's notice-additions.json F
+//                                        differ from P's, commits them to
+//                                        foss-notices-<SHA> (from P's HEAD)
+//                                        and opens a pull request into B,
+//                                        never a second one; when GitHub
+//                                        refuses, the summary gives the
+//                                        commands. Needs git, gh, GH_TOKEN
+//                                        and GITHUB_REPOSITORY; GitHub
+//                                        output "changed".
 //   appimage --product P --appimage F --unpacked D --target L
 //           --out-dir O [--config F] [--version V]
 //                                        on the Ubuntu machine that built
@@ -191,6 +218,18 @@
 //                                        O/<name>-<L>-appimage.cdx.json
 //                                        (exact package versions), then
 //                                        fails on any problem.
+//   msix    --product P --arch A --version V --out F [--config F]
+//                                        on Windows (makeappx, Windows
+//                                        SDK): the unsigned Microsoft Store
+//                                        package F for architecture A
+//                                        (x64 | arm64) from P's settings
+//                                        "msix" -- the manifest stamped
+//                                        with V as V.0 and A, the files,
+//                                        and P's notices always inside;
+//                                        unpacked again and checked.
+//   msix-bundle --version V --packages F1,F2 --out F
+//                                        on Windows: one .msixbundle F of
+//                                        the packages, bundle version V.0.
 //
 // Analyzer and scanner results are D/<manager>/analyzer-result.json
 // and D/<manager>/scan-result.json, as `ort ... -o D/<manager>`
@@ -227,14 +266,17 @@ import { collect, CONFIG_FILE, outputFiles, platformLabels, platformTargets, ren
 import { buildSbom, sbomFiles } from '../notices/sbom.mjs';
 import { checkZipName, zipFiles } from '../notices/zip.mjs';
 import { AUDIT_ECOSYSTEMS, evaluateFindings, findingLabel, parseCargoAudit, parseNpmAudit, renderAuditSummary, validateAdvisoryExceptions } from '../notices/audit.mjs';
-import { auditTools, runAuditTools } from '../notices/audit-tools.mjs';
+import { auditTools, installCargoAudit, runAuditTools } from '../notices/audit-tools.mjs';
 import { bundlerParts, debianArch, inventoryAppImage, readRuntimeCommit, validateBundleFiles } from '../notices/appimage.mjs';
 import { validateSystemPackages, validateSystemPackagesConfig } from '../notices/system-packages.mjs';
 import { escapeInline, renderNoticesSummary } from '../notices/render.mjs';
 import { additionsDifference, loadAdditions } from '../notices/apply-additions.mjs';
+import { lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
+import { changedNoticeFiles, isRefusal, pullRequestTexts, refusedCheatSheet } from '../notices/notices-pr.mjs';
+import { bundleMsix, findMakeappx, MSIX_ARCHES, msixVersion, packMsix, runMakeappx, stageMsix, validateMsixConfig } from '../notices/msix.mjs';
 import { SEVERITIES } from '../topics/licence-classes.mjs';
 import { FORMAT, openTopics } from '../topics/topics.mjs';
-import { readJson, writeJson, writeText } from '../shared.mjs';
+import { isMainModule, LEGATTICE_ROOT, readJson, writeJson, writeText } from '../shared.mjs';
 
 /** Topic rows per section in the job summary; topics.md has them all. */
 const SUMMARY_TOPIC_ROWS = 25;
@@ -607,6 +649,7 @@ function commandTopics(values, { env, log, today }) {
     // Checked before the scan results are read: a broken ledger is the
     // cheaper mistake to report, and must never pass silently.
     const ledger = values.ledger === undefined ? emptyLedger() : readLedger(values.ledger, log);
+    const locks = values.locks === undefined ? undefined : readLockRecord(values.locks);
     const results = readManagers(values.managers).map((manager) =>
         readJson(path.join(values['scanner-dir'], manager, 'scan-result.json')));
     const { counts, topics, items } = openTopics(results);
@@ -619,7 +662,9 @@ function commandTopics(values, { env, log, today }) {
     writeText(path.join(outDir, 'topics.md'), renderTopics(report) + '\n');
     if (values.ledger !== undefined) {
         const unverifiable = [];
-        const additions = noticeAdditions(items, report.topics, additionsSource(values, env, day), unverifiable);
+        const source = additionsSource(values, env, day);
+        if (locks) source.locks = locks;
+        const additions = noticeAdditions(items, report.topics, source, unverifiable);
         writeJson(path.join(outDir, 'notice-additions.json'), additions);
         for (const u of unverifiable) {
             log(annotation('warning', 'Notice addition', `decision ${u.topic} (${u.package}) is not in notice-additions.json:`
@@ -677,6 +722,42 @@ function additionsSource(values, env, day) {
     };
 }
 // additionsSource END *****************************************
+
+
+//**************************************************************
+// readLockRecord
+//**************************************************************
+/** The lock files the `locks` command recorded (--locks), checked. */
+function readLockRecord(file) {
+    if (!fs.existsSync(file)) throw new UsageError(`${file} not found: the lock files the scan read (command locks)`);
+    try {
+        const data = readJson(file);
+        if (data?.format !== 1) throw new Error('"format" must be 1');
+        return validateLockRecord(data.locks, file);
+    } catch (e) {
+        throw new UsageError(`${file}: ${e.message}`);
+    }
+}
+// readLockRecord END ******************************************
+
+
+//**************************************************************
+// commandLocks
+//**************************************************************
+/**
+ * Records the product's lock files and their SHA-256 (src/notices/locks.mjs)
+ * for the scan's notice-additions.json (topics --locks), so a product's CI
+ * can tell whether its lock files are the ones scanned (notices --require-scan).
+ */
+function commandLocks(values, log) {
+    requireOptions(values, ['product', 'out']);
+    const root = path.resolve(values.product);
+    requireFolder(root, 'the product\'s folder');
+    const locks = lockRecord(root);
+    writeJson(values.out, { format: 1, locks });
+    log(`locks: ${locks.length ? locks.map((l) => l.file).join(', ') : 'no lock file'} -> ${values.out}`);
+}
+// commandLocks END ********************************************
 
 
 //**************************************************************
@@ -972,6 +1053,7 @@ async function makeNotices(values, { log, say, today, cargoMetadata }) {
     // The introduction names the file where the product keeps the additions, never the
     // path of a scan's download: the notices must not change with where the file came from.
     const additionsName = additionsFile && fs.existsSync(additionsFile) ? config.additions ?? 'notice-additions.json' : null;
+    if (values['require-scan']) requireScan(additionsName ? additionsFile : null, config, root, say);
     const inventory = await collect({ root, config, additionsFile, today: values.today ?? today, cargoMetadata });
     for (const line of [...inventory.warnings, ...inventory.additions.unused]) say('warning', 'Notices', line);
     // Recorded in notices.json (evaluation.pass); said here too, so it is not seen only by a gate that reads it.
@@ -1018,6 +1100,32 @@ async function makeNotices(values, { log, say, today, cargoMetadata }) {
     return `wrote ${outputs.map(([rel]) => rel).join(' and ')} (${inventory.entries.length} components)`;
 }
 // makeNotices END *********************************************
+
+
+//**************************************************************
+// requireScan
+//**************************************************************
+/**
+ * notices --require-scan: fails unless the scan that made the notice
+ * additions read the product's lock files as they are now (docs/notices.md,
+ * 4.5) -- a lock file changed without a scan would otherwise give notices
+ * no scan has looked at.
+ */
+function requireScan(additionsFile, config, root, say) {
+    let additions = null;
+    if (additionsFile) {
+        try {
+            additions = loadAdditions(additionsFile);
+        } catch (e) {
+            throw new UsageError(e.message);
+        }
+    }
+    const problems = scannedLockProblems(additions, config, root);
+    if (!problems.length) return;
+    for (const p of problems) say('error', 'Not scanned', p);
+    throw new BlockedError('the lock files are not the ones the last scan read: run the FOSS scan and merge its pull request');
+}
+// requireScan END *********************************************
 
 
 //**************************************************************
@@ -1181,7 +1289,7 @@ function commandReleaseFiles(values, { log }) {
  * vulnerable shipped component without a valid exception fails, and so does
  * a report that is missing or unreadable.
  */
-async function commandAudit(values, { env, log, today, auditExec }) {
+async function commandAudit(values, { env, log, today, auditExec, cargoAuditInstaller }) {
     const { root, config } = readSettings(values);
     const data = noticesDataOf(root, config);
     const block = values.block === true;
@@ -1205,7 +1313,16 @@ async function commandAudit(values, { env, log, today, auditExec }) {
     };
     const reports = [];
     if (values['npm-report'] === undefined && values['cargo-report'] === undefined) {
-        const { tools, errors: missing } = auditTools(config, root);
+        let cargoAudit = null;
+        if (values['install-tools'] && config.cargo) {
+            try {
+                cargoAudit = await cargoAuditInstaller({ dir: path.join(os.tmpdir(), 'legattice-tools'), ...(auditExec ? { exec: auditExec } : {}) });
+                if (cargoAudit) log(`audit: installed ${cargoAudit}`);
+            } catch (e) {
+                errors.push(`cargo audit: ${e.message}`);
+            }
+        }
+        const { tools, errors: missing } = auditTools(config, root, cargoAudit);
         const ran = await runAuditTools(tools, auditExec);
         errors.push(...missing, ...ran.errors);
         reports.push(...ran.reports);
@@ -1371,6 +1488,191 @@ function commandCompareAdditions(values, { env, log }) {
 // commandCompareAdditions END *********************************
 
 
+/** Time limit of each git and gh call of notices-pull-request. */
+const VCS_TIMEOUT_MS = 2 * 60 * 1000;
+
+
+//**************************************************************
+// runVcs
+//**************************************************************
+/**
+ * Runs git or gh (notices-pull-request) with a time limit; never a shell.
+ * @returns {{status: number|null, stdout: string, stderr: string}}
+ */
+function runVcs(file, args, { cwd }) {
+    const r = spawnSync(file, args, { cwd, encoding: 'utf8', timeout: VCS_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+    if (r.error) return { status: null, stdout: '', stderr: String(r.error.message) };
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+// runVcs END **************************************************
+
+
+//**************************************************************
+// commandNoticesPullRequest
+//**************************************************************
+/**
+ * After a scan: brings the notices made from it (--made, as `notices
+ * --out-dir` wrote them) and its notice-additions.json (--scanned) into
+ * the product by pull request into --base, when they differ from the
+ * committed ones (docs/notices.md, 4.6). One branch per scanned commit;
+ * a pull request of it in any state, or the pushed branch, is reused, so
+ * a re-run never opens a second one. When GitHub refuses the pull request,
+ * the job summary gives the commands to open it by hand; the run fails.
+ * GitHub output "changed" (true | false).
+ */
+function commandNoticesPullRequest(values, { env, log, vcs }) {
+    requireOptions(values, ['made', 'scanned', 'base', 'commit']);
+    const { root, config } = readSettings(values);
+    if (!config.additions) throw new UsageError('the settings name no "additions" file (docs/notices.md, 2)');
+    const repository = env.GITHUB_REPOSITORY;
+    if (!isRepository(repository)) throw new UsageError('GITHUB_REPOSITORY (owner/name) is not set: run it in the product\'s GitHub Actions job');
+    if (!/^[0-9a-f]{7,40}$/.test(values.commit)) throw new UsageError(`--commit must be a commit SHA, not ${values.commit}`);
+    const scannedFile = path.resolve(values.scanned);
+    if (!fs.existsSync(scannedFile)) throw new UsageError(`${scannedFile} not found`);
+    let committed;
+    let scanned;
+    let changed;
+    try {
+        committed = loadAdditions(path.resolve(root, config.additions));
+        scanned = loadAdditions(scannedFile);
+        changed = changedNoticeFiles({
+            root, madeDir: path.resolve(values.made), outputs: outputFiles(config), dataFile: config.output.data,
+            additionsFile: config.additions, committed, scanned,
+        });
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    appendGitHub(env, 'GITHUB_OUTPUT', `changed=${changed.length > 0}\n`);
+    const base = values.base;
+    if (!changed.length) {
+        log(`notices-pull-request: the scan's notices are those on ${base}`);
+        appendGitHub(env, 'GITHUB_STEP_SUMMARY', `## Legattice: notices pull request\n\nThe scan's notices are those on \`${base}\`: nothing to bring.\n\n`);
+        return;
+    }
+    const server = env.GITHUB_SERVER_URL ?? 'https://github.com';
+    const runUrl = isRunId(env.GITHUB_RUN_ID) ? `${server}/${repository}/actions/runs/${env.GITHUB_RUN_ID}` : null;
+    const { branch, title, body } = pullRequestTexts({ commit: values.commit, ref: values.ref ?? values.commit.slice(0, 12), base, changed, runUrl });
+    log(`notices-pull-request: different from ${base}: ${changed.join(', ')}`);
+    const run = (file, args) => vcs(file, args, { cwd: root });
+    const must = (file, args, what) => {
+        const r = run(file, args);
+        if (r.status !== 0) {
+            if (r.stderr) log(r.stderr.trim());
+            throw new BlockedError(`${what} failed (${file} ${args[0]}, exit ${r.status ?? 'none: not run or time limit'})`);
+        }
+        return r.stdout;
+    };
+    const summary = (text) => appendGitHub(env, 'GITHUB_STEP_SUMMARY', `## Legattice: notices pull request\n\n${text}\n\n`);
+
+    // Any state: open (waiting), merged (done) or closed (declined).
+    const existing = must('gh', ['pr', 'list', '--repo', repository, '--base', base, '--head', branch, '--state', 'all',
+        '--json', 'state,url', '--jq', '.[0] // empty | "\\(.state) \\(.url)"'], 'looking for the pull request').trim();
+    if (existing) {
+        log(`notices-pull-request: pull request of ${branch} already exists: ${existing}`);
+        summary(`A pull request of \`${branch}\` already exists: ${existing}`);
+        return;
+    }
+    const remote = run('git', ['ls-remote', '--exit-code', '--heads', 'origin', branch]);
+    if (remote.status === 2) {
+        for (const rel of changed) {
+            const from = rel === config.additions ? scannedFile : path.join(path.resolve(values.made), rel);
+            fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+            fs.copyFileSync(from, path.join(root, rel));
+        }
+        must('git', ['switch', '-c', branch], 'making the branch');
+        must('git', ['add', '--', ...changed], 'adding the files');
+        must('git', ['-c', 'user.name=GitHub Actions', '-c', 'user.email=actions@github.com', 'commit', '-m', title, '-m', body], 'committing');
+        must('git', ['push', 'origin', branch], 'pushing the branch (the job needs permissions: contents: write)');
+    } else if (remote.status !== 0) {
+        if (remote.stderr) log(remote.stderr.trim());
+        throw new BlockedError(`looking for branch ${branch} on origin failed (git ls-remote, exit ${remote.status ?? 'none'})`);
+    }
+    const created = run('gh', ['pr', 'create', '--repo', repository, '--base', base, '--head', branch, '--title', title, '--body', body]);
+    if (created.status !== 0) {
+        if (created.stderr) log(created.stderr.trim());
+        const refused = isRefusal(created.stderr);
+        appendGitHub(env, 'GITHUB_STEP_SUMMARY', refusedCheatSheet({ repository, base, branch, title, body, refused, serverUrl: server }) + '\n');
+        log(annotation('error', 'Notices pull request not opened', refused
+            ? `GitHub Actions may not open pull requests in ${repository}: the job summary has the commands to allow it and to open this one`
+            : 'gh pr create failed (log above): the job summary has the command to open it by hand'));
+        throw new BlockedError(`pull request from ${branch} into ${base} not opened`);
+    }
+    const url = created.stdout.trim();
+    log(`notices-pull-request: opened ${url}`);
+    summary(`Opened ${url} (into \`${base}\`, changed: ${changed.join(', ')}).`);
+}
+// commandNoticesPullRequest END *******************************
+
+
+//**************************************************************
+// commandMsix
+//**************************************************************
+/**
+ * The unsigned Microsoft Store package of P for one architecture, from its
+ * settings "msix", with its notices inside (docs/notices.md, 9).
+ */
+function commandMsix(values, { log, msixTools }) {
+    requireOptions(values, ['arch', 'version', 'out']);
+    if (!MSIX_ARCHES.includes(values.arch)) throw new UsageError(`--arch must be ${MSIX_ARCHES.join(' or ')}, not ${values.arch}`);
+    const { root, config } = readSettings(values);
+    let msix;
+    let version;
+    try {
+        msix = validateMsixConfig(config.msix);
+        version = msixVersion(values.version);
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    const makeappx = msixTools.find();
+    if (!makeappx) throw new UsageError('makeappx.exe (Windows SDK) not found: run msix on Windows with the SDK installed');
+    const out = path.resolve(values.out);
+    const dir = `${out}.content`;
+    let files;
+    try {
+        files = stageMsix({ root, msix, notices: config.output.notices, version, arch: values.arch, dir });
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    try {
+        packMsix({ makeappx, dir, files, out, run: msixTools.run });
+    } catch (e) {
+        throw new BlockedError(e.message);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    log(`msix: ${path.basename(out)} (${values.arch}, version ${version}), ${files.length} files, checked inside: ${files.join(', ')}`);
+}
+// commandMsix END *********************************************
+
+
+//**************************************************************
+// commandMsixBundle
+//**************************************************************
+/** One .msixbundle of single-architecture packages (docs/notices.md, 9). */
+function commandMsixBundle(values, { log, msixTools }) {
+    requireOptions(values, ['version', 'packages', 'out']);
+    const packages = values.packages.split(',').map((f) => f.trim()).filter(Boolean).map((f) => path.resolve(f));
+    if (!packages.length) throw new UsageError('--packages: no package given');
+    for (const p of packages) if (!fs.existsSync(p)) throw new UsageError(`--packages: ${p} not found`);
+    let version;
+    try {
+        version = msixVersion(values.version);
+    } catch (e) {
+        throw new UsageError(e.message);
+    }
+    const makeappx = msixTools.find();
+    if (!makeappx) throw new UsageError('makeappx.exe (Windows SDK) not found: run msix-bundle on Windows with the SDK installed');
+    const out = path.resolve(values.out);
+    try {
+        bundleMsix({ makeappx, packages, version, out, run: msixTools.run });
+    } catch (e) {
+        throw new BlockedError(e.message);
+    }
+    log(`msix-bundle: ${path.basename(out)} (version ${version}) of ${packages.map((p) => path.basename(p)).join(', ')}`);
+}
+// commandMsixBundle END ***************************************
+
+
 const OPTIONS = {
     out: { type: 'string' },
     manager: { type: 'string' },
@@ -1414,6 +1716,15 @@ const OPTIONS = {
     appimage: { type: 'string' },
     unpacked: { type: 'string' },
     target: { type: 'string' },
+    locks: { type: 'string' },
+    'require-scan': { type: 'boolean' },
+    'install-tools': { type: 'boolean' },
+    made: { type: 'string' },
+    base: { type: 'string' },
+    commit: { type: 'string' },
+    ref: { type: 'string' },
+    arch: { type: 'string' },
+    packages: { type: 'string' },
 };
 
 
@@ -1427,7 +1738,10 @@ const OPTIONS = {
  * artifact download (`download`, ghDownload) and where this Legattice
  * clone is (`legatticeDir`, for findLedger), `cargo metadata`
  * (`cargoMetadata`, for notices), the audit tools' execFile
- * (`auditExec`, for audit) and dpkg (`appImageProbes`, for appimage).
+ * (`auditExec`, for audit), dpkg (`appImageProbes`, for appimage) and
+ * git and gh (`vcs`, runVcs, for notices-pull-request) and the cargo-audit
+ * install (`cargoAuditInstaller`, for audit --install-tools) and makeappx
+ * (`msixTools`: find, run; for msix and msix-bundle).
  */
 export async function main(argv, {
     env = process.env,
@@ -1437,10 +1751,13 @@ export async function main(argv, {
     now = () => new Date().toISOString(),
     github = null,
     download = ghDownload,
-    legatticeDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
+    legatticeDir = LEGATTICE_ROOT,
     cargoMetadata = undefined,
     auditExec = undefined,
     appImageProbes = {},
+    vcs = runVcs,
+    cargoAuditInstaller = installCargoAudit,
+    msixTools = { find: findMakeappx, run: runMakeappx },
 } = {}) {
     let parsed;
     try {
@@ -1459,6 +1776,7 @@ export async function main(argv, {
         case 'skip-own': return commandSkipOwn(values, { env, log });
         case 'check': return commandCheck(values, log);
         case 'timings': return commandTimings(values, { env, log, today });
+        case 'locks': return commandLocks(values, log);
         case 'topics': return commandTopics(values, { env, log, today });
         case 'store-find': return commandStoreFind(values, { env, log, github });
         case 'store-use': return commandStoreUse(values, { env, log, now });
@@ -1469,16 +1787,19 @@ export async function main(argv, {
         case 'gate': return commandGate(values, { env, log });
         case 'sbom': return commandSbom(values, { log });
         case 'release-files': return commandReleaseFiles(values, { log });
-        case 'audit': return commandAudit(values, { env, log, today, auditExec });
+        case 'audit': return commandAudit(values, { env, log, today, auditExec, cargoAuditInstaller });
         case 'compare-additions': return commandCompareAdditions(values, { env, log });
+        case 'notices-pull-request': return commandNoticesPullRequest(values, { env, log, vcs });
         case 'appimage': return commandAppImage(values, { log, probes: appImageProbes });
+        case 'msix': return commandMsix(values, { log, msixTools });
+        case 'msix-bundle': return commandMsixBundle(values, { log, msixTools });
         default: throw new UsageError(`unknown command: ${command ?? '(none)'} -- see the head of ${path.basename(fileURLToPath(import.meta.url))}`);
     }
 }
 // main END ****************************************************
 
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
     main(process.argv.slice(2)).catch((e) => {
         console.error(annotation('error', 'Legattice', e instanceof UsageError || e instanceof BlockedError ? e.message : e.stack));
         process.exitCode = 1;

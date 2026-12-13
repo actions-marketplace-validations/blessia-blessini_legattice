@@ -108,6 +108,8 @@ and a full example: [scan.md](docs/scan.md#5-called-from-a-products-build). Vers
 > zip for a release ([how](docs/notices.md#61-the-release-files-everything-a-release-attaches-in-one-step)), `audit` runs the audit tools and sorts a product's known
 > vulnerabilities by what blocks a release ([how](docs/notices.md#7-the-vulnerability-audit)), and `appimage` checks a built
 > Linux AppImage against the system packages the product reviewed ([how](docs/notices.md#8-the-check-of-a-built-linux-appimage)).
+> On Windows, `msix` and `msix-bundle` make the product's unsigned Microsoft Store package, with its notices
+> inside ([how](docs/notices.md#9-the-microsoft-store-package-msix)).
 >
 > Legattice reports what the tools find and what people decided. It does not give legal advice;
 > licence decisions stay with a qualified person.
@@ -159,7 +161,7 @@ A workflow or action call always names a version tag (`@v1`), never `@main`
 | a read-only **deploy key** (public half) | the ledger repository → Settings → Deploy keys | the deep scan |
 | two secrets: the ledger repository's `owner/name` and the deploy key's private half ([section 3](#3-secrets-to-set)) | the product → Settings → Secrets → Actions | the deep scan |
 | `permissions:` `contents: read` and `actions: read` on the calling job (a `permissions:` block sets every scope it does not list to none) | the product's workflow | the deep scan (it checks the product out and reuses earlier results) |
-| nothing | Legattice | — no GitHub environments, no repository variables, nothing installed (section 3's last row is for Legattice's own maintainers, or a fork) |
+| nothing | Legattice | — no GitHub environments, no repository variables, nothing installed (section 3's last row, and the environment `release` that Legattice's own release asks to approve, are for Legattice's own maintainers, or a fork) |
 
 Shallow notices need only the first line. The step-by-step order for the full setup:
 [attaching a product](docs/requirements.md#3-attaching-a-product).

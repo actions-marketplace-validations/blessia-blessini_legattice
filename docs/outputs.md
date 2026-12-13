@@ -9,11 +9,16 @@ here. test/docs/headings.test.mjs checks the numbering. -->
 **Read this first:** [README, section 2](../README.md#2-concepts-and-setup) — the three repositories
 (the product, Legattice, the ledger) and the three ways to call Legattice. This page assumes them.
 
-**Legattice sends nothing back to a product, and keeps nothing.** It only writes where it was called:
+**Legattice keeps nothing, and writes back to a product only by pull request.** It writes where it was
+called:
 
 - **in GitHub Actions**, into the run that called it — the job's checkout of the product, a folder a
   command is given, the job summary, or an artifact of that run;
 - **on your machine**, into the product's folder or the folder a command is given.
+
+The one exception is the command `notices-pull-request` (2.3): in the product's own job, with that
+job's token, it pushes a branch `foss-notices-<commit>` and opens a pull request — never a push to any
+other branch.
 
 What the product keeps of it — committed, attached to a release, or thrown away when the job ends — its
 own workflow decides. This page says where each output is (section 1), the recommended way to bring
@@ -36,6 +41,8 @@ Which input each output is made from: [requirements.md](requirements.md#5-which-
 | the release files: `<name>_<version>_sbom.zip` (every target's SBOM, plus the SBOMs `--include` adds) and a copy of `THIRD-PARTY-NOTICES.md` ([notices.md, 6.1](notices.md#61-the-release-files-everything-a-release-attaches-in-one-step)) | the command `release-files` | the folder `--out-dir` names | the job ends, unless attached to the release (2.4) |
 | the result of the [licence gate](notices.md#5-the-licence-gate) and of the [vulnerability audit](notices.md#7-the-vulnerability-audit) | the commands `gate`, `audit` | the job summary, and the step's exit code | never (the run's page) |
 | whether a scan changed the notice additions ([notices.md, 4.4](notices.md#44-has-a-scan-changed-them)) | the command `compare-additions` | the step output `changed` (`true` / `false`) and the job summary | the job ends (the output); never (the summary, on the run's page) |
+| the scan's notices, brought into the product ([notices.md, 4.6](notices.md#46-bringing-a-scans-notices-into-the-product-by-pull-request)) | the command `notices-pull-request` | a branch `foss-notices-<commit>` and a pull request in the product; the step output `changed`; the job summary (with the commands to open the pull request by hand when GitHub refuses) | when the person merges or closes the pull request |
+| the product's Microsoft Store package: one unsigned `.msix` per architecture, and the `.msixbundle` of them ([notices.md, 9](notices.md#9-the-microsoft-store-package-msix)) | the commands `msix`, `msix-bundle` (on Windows) | the paths `--out` names | the job ends |
 
 The commands are those of `node legattice/src/scan/cli.mjs <command>`; the scan is the reusable
 workflow, the notices action is `uses: blessia-blessini/legattice@v1`
@@ -90,36 +97,25 @@ nothing in CI needs to write into the repository.
 
 ### 2.3 After a scan: a pull request opened by the product's own job
 
-A scan that brings other notice additions makes the committed notices out of date. The product's
-workflow then opens a pull request with them, **in a job of its own**:
+A scan that brings other notice additions, or read other lock files, makes the committed notices out of
+date. The product's workflow then runs the command `notices-pull-request` **in a job of its own**
+([notices.md, 4.6](notices.md#46-bringing-a-scans-notices-into-the-product-by-pull-request): the job,
+the options, what it compares). The product keeps only that job and the call:
 
-1. **Only when something changed:** run `compare-additions` after the scan
-   ([notices.md, 4.4](notices.md#44-has-a-scan-changed-them)) and open the pull request only when its
-   output `changed` is `true`, not on every build. A release with changed additions should stop until
-   the pull request is merged and a new tag is built (Lattice's release gate does that).
-2. **Write rights only in that job:** `permissions: contents: write` (push the branch) and
+1. **Write rights only in that job:** `permissions: contents: write` (push the branch) and
    `pull-requests: write` (open the pull request). Every other job keeps `contents: read`.
-3. **The repository setting:** *Settings → Actions → General → Workflow permissions → Allow GitHub
-   Actions to create and approve pull requests.* Without it GitHub refuses the pull request; the job
-   should say so and how to fix it.
-4. **One pull request per built commit:** name the branch after the commit
-   (`foss-notices-<short sha>`). Before opening one, look for a pull request of that branch in any state
-   (open, merged or closed); if there is one, open none, so a re-run never opens a second one or
-   overwrites one.
-5. **Into which branch:** for a build of a tag, into the development branch; for a build of a branch,
-   into that branch — a pull request from another branch would carry its other commits.
-6. **No checks run on the pull request, and that is fine.** GitHub starts no workflows for a pull
-   request opened with the job's `GITHUB_TOKEN`. The files were already checked by the run that made
-   them; merging the pull request is the person's approval.
+2. **The repository setting:** *Allow GitHub Actions to create and approve pull requests.* Without it
+   GitHub refuses the pull request; the command then fails and its job summary gives the `gh` commands
+   that allow it and open the pull request, runnable in any folder.
+3. **Into which branch** (`--base`): for a build of a tag, the development branch; for a build of a
+   branch, that branch — a pull request from another branch would carry its other commits.
+4. **A release with changed notices** should stop until the pull request is merged and a new tag is
+   built (Lattice's release gate does that); `--require-scan` (notices.md, 4.5) stops one whose lock
+   files were never scanned.
 
-The files are the scan's `topics/notice-additions.json`, copied to `foss/notice-additions.json`, and
-the notices made from it in the same job (action or command `notices` without `check`):
-`THIRD-PARTY-NOTICES.md`, `foss/notices.json` and the notices files of `embedded`.
-
-Legattice has no action for this step yet: each product writes it (BL-17 in
-[requirements.md](requirements.md#7-backlog--possible-improvements)). The other way, without write rights
-in CI: upload the files as an artifact and commit them by hand, as the example in
-[README, 2.5](../README.md#25-the-first-run-step-by-step) does.
+The command opens one pull request per scanned commit, never a second one, and none when nothing
+changed. The other way, without write rights in CI: upload the files as an artifact and commit them by
+hand, as the example in [README, 2.5](../README.md#25-the-first-run-step-by-step) does.
 
 ### 2.4 Attaching the SBOMs and notices to a release
 
@@ -165,10 +161,10 @@ below are those, to find them there.
 | What | Where in Lattice | What happens |
 |---|---|---|
 | the scan | `buildAndTest.yml`, job `foss-scan` | `uses: …/scan.yml@v1` with `block_at`; the results artifact belongs to the build run |
-| notices, gate, audit | `foss-compliance.yml` (called as `foss-compliance-release`), steps 135a–145 | downloads the scan's results (135a), compares the additions (135c, output `changed`), regenerates the notices from them (138a) and uploads them as the artifact `release-notices` (138b), runs the gate (140), runs the audit (145) |
+| notices, gate, audit | `foss-compliance.yml` (called as `foss-compliance-release`), steps 135a–145 | downloads the scan's results (135a), compares the additions (135c, output `changed`), regenerates the notices from them (138a) and uploads them as the artifact `release-notices` (138b), runs the gate (140), runs the audit with `--install-tools` (145) |
 | the AppImage check | `buildAndTest.yml`, steps 391a–392, Linux legs | checks the built AppImage with `appimage` (docs/notices.md, 8) and uploads its SBOM |
 | the SBOMs and the notices on the release | `buildAndTest.yml`, job `release-gate`, steps 963–966 | `release-files` with `--include` for the AppImage SBOMs (2.4) writes the SBOM archive and the notices on every build; step 903.1 copies them among a release's downloads |
-| the pull request | `buildAndTest.yml`, job `notices-to-dev`, step 954 | only when 135c found a change: copies the additions to `foss/`, commits them with the notices (`THIRD-PARTY-NOTICES.md`, `foss/notices.json` and its `embedded` file) to `foss-notices-<sha>`, opens the pull request (into `dev` for a tag) unless one of that branch exists, and explains the repository setting when GitHub refuses |
+| the pull request | `buildAndTest.yml`, job `notices-to-dev`, step 954 | only when 135c found a change: `notices-pull-request` (docs/notices.md, 4.6) with the notices of 138b as `--made`, into `dev` for a tag, else into the built branch |
 | a release with changed additions | `buildAndTest.yml`, job `release-gate` | is not published; the maintainer merges the pull request and builds a new tag |
 
 Lattice calls the commands directly, `node legattice-tool/src/scan/cli.mjs <command> --product .`, from

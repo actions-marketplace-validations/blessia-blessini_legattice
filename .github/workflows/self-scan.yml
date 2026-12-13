@@ -36,8 +36,10 @@
 #   not LEGATTICE_LEDGER_*: those name the ledger that a manual
 #   "Scan (ORT)" run here reads (docs/requirements.md, section 4).
 #
-#   Runs by hand (Actions -> Self-scan) and on every release tag v*.*.*
-#   (not on the moving major tag v1, which names the same commit).
+#   Runs by hand (Actions -> Self-scan), on every release tag v*.*.*
+#   pushed by a person, and on the tag release.yml makes, which starts
+#   it with workflow_dispatch (a tag pushed by a run starts nothing).
+#   Not on the moving major tag v1, which names the same commit.
 #   The run's results artifact holds the topic list, the SBOM and
 #   the drafts; the cheat sheet at the end of its summary says how
 #   to decide the open topics.
@@ -46,9 +48,10 @@
 #   release files with the release-files command (BL-18): the
 #   committed notices (checked to be up to date) and the SBOM with
 #   the ledger's decisions, in legattice_<version>_sbom.zip. On a
-#   tag they are attached to the tag's GitHub release -- a draft made here when
-#   there is none; the maintainer publishes it (docs/requirements.md,
-#   Versions). Run by hand they are only uploaded as an artifact.
+#   tag they are attached to the tag's GitHub release -- published here
+#   when there is none (LGT-REQ-26: the approval was the click in
+#   release.yml; docs/requirements.md, Versions). Run by hand they are
+#   only uploaded as an artifact.
 ################################################################
 name: Self-scan
 
@@ -92,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write   # create the draft release, attach the files
+      contents: write   # publish the release, attach the files
     steps:
     - name: 100. Checkout (the scanned commit)
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -112,7 +115,9 @@ jobs:
         TAG: ${{ github.ref_name }}
       run: |
         set -euo pipefail
-        VERSION=$(node -p "require('./package.json').version")
+        # X.Y.Z, and the same in package.json, package-lock.json and its root
+        # package entry; on a fault VERSION holds the error annotation
+        VERSION=$(node .github/scripts/release-version.mjs) || { echo "$VERSION"; exit 1; }
         if [ "$IS_TAG" = "true" ] && [ "v$VERSION" != "$TAG" ]; then
           echo "::error::tag $TAG but package.json says $VERSION: set the version before tagging"
           exit 1
@@ -129,8 +134,8 @@ jobs:
         path: release-files/
         if-no-files-found: error
 
-    # Attaches to the tag's release; makes a draft when there is none, so
-    # pushing the tag first and publishing afterwards both work. --clobber:
+    # Attaches to the tag's release; publishes one when there is none, so a
+    # release made by hand first gets the files all the same. --clobber:
     # a re-run replaces the files with the same ones (the SBOM has no
     # timestamp, LGT-REQ-09).
     - name: 140. Attach them to the tag's release
@@ -142,17 +147,16 @@ jobs:
         VERSION: ${{ steps.files.outputs.version }}
       run: |
         set -euo pipefail
-        if gh release view "$TAG" > /dev/null 2>&1; then
-          gh release upload "$TAG" release-files/* --clobber
-          URL=$(gh release view "$TAG" --json url --jq .url)
+        if timeout 60 gh release view "$TAG" > /dev/null 2>&1; then
+          timeout 300 gh release upload "$TAG" release-files/* --clobber
+          URL=$(timeout 60 gh release view "$TAG" --json url --jq .url)
           STATE="attached to the existing release"
         else
-          # gh release create prints the new release's URL; a draft is not
-          # found by its tag right away, so it is not looked up again.
-          URL=$(gh release create "$TAG" release-files/* --draft --verify-tag \
+          # gh release create prints the new release's URL.
+          URL=$(timeout 300 gh release create "$TAG" release-files/* --verify-tag \
             --title "Legattice $VERSION" \
             --notes "Legattice $VERSION. Attached: its third-party notices (THIRD-PARTY-NOTICES.md) and its SBOM (CycloneDX, in legattice_${VERSION}_sbom.zip), made by self-scan run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}.")
-          STATE="attached to a new draft release"
+          STATE="attached to a new, published release"
         fi
         {
           echo "### Release files ${STATE}: ${TAG}"
@@ -161,7 +165,7 @@ jobs:
           echo
           echo "## What to do now — cheat sheet"
           echo
-          echo "Open ${URL} (a draft: **Edit**),"
-          echo "tick **Publish this Action to the GitHub Marketplace**, choose a category, and **Publish release**."
-          echo "Nothing to do if it is published already."
+          echo "Nothing: the release is published (${URL})."
+          echo "Optional, to list this version on GitHub Marketplace too: open it, **Edit**,"
+          echo "tick **Publish this Action to the GitHub Marketplace**, and **Update release**."
         } >> "$GITHUB_STEP_SUMMARY"

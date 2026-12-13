@@ -222,6 +222,16 @@ jobs:
         chmod -R a+rwX product out repo-config
         docker pull --quiet "$ORT_IMAGE"
 
+    # Which lock files this scan reads, with their SHA-256: the merge job puts
+    # them into notice-additions.json (source.locks), so a product's CI can tell
+    # whether its lock files are the scanned ones (docs/notices.md, 4.5).
+    # Goes to the merge job with the plan (out/).
+    - name: 112. Record the lock files
+      shell: bash
+      run: |
+        set -euo pipefail
+        node legattice/src/scan/cli.mjs locks --product product --out out/locks.json
+
     # ORT's own search for definition files (Cargo.toml, package.json,
     # conanfile, SPDX documents, ...) with the product's excludes; files no
     # package manager owns go to the "Unmanaged" project.
@@ -577,7 +587,7 @@ jobs:
         node legattice/src/scan/cli.mjs topics --scanner-dir out/scanner --managers out/managers.txt \
           --out-dir out/topics "${ledger_arg[@]}" --block-at "$BLOCK_AT" \
           --product-repository "$PRODUCT_REPOSITORY" --product-ref "$PRODUCT_REF" \
-          --legattice-commit "$(git -C legattice rev-parse HEAD)"
+          --legattice-commit "$(git -C legattice rev-parse HEAD)" --locks out/locks.json
 
     # Also after a failed scan: then from the analyzer result. No notices:
     # ORT's plain-text notices list the licences it *detected*, not those
