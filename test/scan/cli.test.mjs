@@ -206,6 +206,44 @@ describe('scan workflow steps', () => {
             (e) => e instanceof BlockedError && /1 scan error\(s\)/.test(e.message) && /^NPM .*Timeout after 600/m.test(e.message));
     });
 
+    it('analyzer-issues: always fails, with the analyzer errors and what to do, also in the summary (LGT-REQ-31)', async () => {
+        const bad = analyzerResult({ projects: [project('Cargo::app:1')] });
+        bad.analyzer.result.issues = {
+            'Cargo::api-test/Cargo.toml:': [{ severity: 'ERROR', message: "Cargo failed to resolve dependencies for path 'api-test/Cargo.toml'" }],
+        };
+        write(at('analyzer-bad', 'Cargo', 'analyzer-result.json'), bad);
+        const env = { GITHUB_STEP_SUMMARY: at('analyzer-issues.md') };
+        const argv = (d, code = '2') => ['analyzer-issues', '--analyzer-dir', at(d), '--manager', 'Cargo', '--exit-code', code];
+
+        await assert.rejects(main(argv('analyzer-bad'), { ...quiet, env }), (e) => e instanceof BlockedError
+            && /^ORT's analysis of Cargo stopped with exit code 2 and reported 1 error\(s\):$/m.test(e.message)
+            && /^- Cargo::api-test\/Cargo\.toml:: Cargo failed to resolve dependencies for path 'api-test\/Cargo\.toml'$/m.test(e.message)
+            && /exclude it in the ORT repository configuration \(the scan's input repository_config/.test(e.message));
+        const summary = fs.readFileSync(at('analyzer-issues.md'), 'utf8');
+        assert.match(summary, /^## Legattice: the analysis of Cargo failed$/m);
+        assert.match(summary, /api-test\/Cargo\.toml/);
+
+        // No result written, a result without an error, or one that cannot be read: where to look,
+        // in the summary too.
+        const fallback = { GITHUB_STEP_SUMMARY: at('analyzer-fallback.md') };
+        await assert.rejects(main(argv('analyzer-none'), { ...quiet, env: fallback }),
+            (e) => e instanceof BlockedError && /exit code 2 before it wrote a result: see the log group "Analyze Cargo"/.test(e.message));
+        await assert.rejects(main(argv('analyzer', '1'), quiet),
+            (e) => e instanceof BlockedError && /exit code 1, and its result names no error: see the log group "Analyze Cargo"/.test(e.message));
+        write(at('analyzer-cut', 'Cargo', 'analyzer-result.json'), '{"analyzer": {"res');
+        await assert.rejects(main(argv('analyzer-cut'), { ...quiet, env: fallback }),
+            (e) => e instanceof BlockedError && /exit code 2, and its result could not be read \(.+\): see the log group "Analyze Cargo"/.test(e.message));
+        assert.equal(fs.readFileSync(at('analyzer-fallback.md'), 'utf8').match(/^## Legattice: the analysis of Cargo failed$/gm).length, 2);
+
+        // Bad options are usage errors.
+        await assert.rejects(main(['analyzer-issues', '--analyzer-dir', at('analyzer'), '--manager', 'Cargo'], quiet),
+            (e) => e instanceof UsageError && /--exit-code is required/.test(e.message));
+        await assert.rejects(main(argv('analyzer', 'two'), quiet),
+            (e) => e instanceof UsageError && /--exit-code must be a number/.test(e.message));
+        await assert.rejects(main(['analyzer-issues', '--analyzer-dir', at('analyzer'), '--manager', '../x', '--exit-code', '2'], quiet),
+            (e) => e instanceof UsageError && /bad --manager/.test(e.message));
+    });
+
     it('plan: the next run counts stored units as lookups', async () => {
         await main(['plan', '--analyzer-dir', at('analyzer'), '--managers', at('managers.txt'), '--max-shards', '16',
             '--timings', at('timings', 'timings.json'), '--out', at('plan-2.json')], { ...quiet, probe: fakeProbe });
