@@ -77,7 +77,9 @@
 //                                        run leaves behind
 //   locks    --product P --out F         F: every lock file of the
 //                                        product in folder P with its
-//                                        SHA-256 (src/notices/locks.mjs)
+//                                        SHA-256 (src/notices/locks.mjs),
+//                                        its own packages and the
+//                                        SHA-256 without them
 //   topics   --scanner-dir D --managers F --out-dir D
 //            [--ledger L] [--today YYYY-MM-DD]
 //            [--block-at none|high|medium|low]
@@ -277,7 +279,7 @@ import { bundlerParts, debianArch, inventoryAppImage, readRuntimeCommit, validat
 import { validateSystemPackages, validateSystemPackagesConfig } from '../notices/system-packages.mjs';
 import { escapeInline, remakeText, renderNoticesSummary } from '../notices/render.mjs';
 import { additionsDifference, loadAdditions } from '../notices/apply-additions.mjs';
-import { lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
+import { cargoWorkspaceMembers, lockRecord, scannedLockProblems, validateLockRecord } from '../notices/locks.mjs';
 import { changedNoticeFiles, isRefusal, pullRequestTexts, refusedCheatSheet } from '../notices/notices-pr.mjs';
 import { bundleMsix, findMakeappx, MSIX_ARCHES, msixVersion, packMsix, runMakeappx, stageMsix, validateMsixConfig } from '../notices/msix.mjs';
 import { SEVERITIES } from '../topics/licence-classes.mjs';
@@ -821,13 +823,16 @@ function readLockRecord(file) {
 /**
  * Records the product's lock files and their SHA-256 (src/notices/locks.mjs)
  * for the scan's notice-additions.json (topics --locks), so a product's CI
- * can tell whether its lock files are the ones scanned (notices --require-scan).
+ * can tell whether its lock files are the ones scanned (notices --require-scan);
+ * with the product's own packages and the SHA-256 without them (LGT-REQ-32),
+ * so a version bump of the product needs no new scan. `cargoMembers`: the
+ * workspace members of a Cargo.toml (cargo metadata --no-deps).
  */
-function commandLocks(values, log) {
+function commandLocks(values, { log, cargoMembers }) {
     requireOptions(values, ['product', 'out']);
     const root = path.resolve(values.product);
     requireFolder(root, 'the product\'s folder');
-    const locks = lockRecord(root);
+    const locks = lockRecord(root, { members: cargoMembers, warn: (text) => log(annotation('warning', 'Lock files', text)) });
     writeJson(values.out, { format: 1, locks });
     log(`locks: ${locks.length ? locks.map((l) => l.file).join(', ') : 'no lock file'} -> ${values.out}`);
 }
@@ -1812,7 +1817,8 @@ const OPTIONS = {
  * (`github`: route -> JSON; null: the real one, see githubApi), the
  * artifact download (`download`, ghDownload) and where this Legattice
  * clone is (`legatticeDir`, for findLedger), `cargo metadata`
- * (`cargoMetadata`, for notices), the audit tools' execFile
+ * (`cargoMetadata`, for notices), the workspace members of a Cargo.toml
+ * (`cargoMembers`, for locks), the audit tools' execFile
  * (`auditExec`, for audit), dpkg (`appImageProbes`, for appimage) and
  * git and gh (`vcs`, runVcs, for notices-pull-request) and the cargo-audit
  * install (`cargoAuditInstaller`, for audit --install-tools) and makeappx
@@ -1828,6 +1834,7 @@ export async function main(argv, {
     download = ghDownload,
     legatticeDir = LEGATTICE_ROOT,
     cargoMetadata = undefined,
+    cargoMembers = cargoWorkspaceMembers,
     auditExec = undefined,
     appImageProbes = {},
     vcs = runVcs,
@@ -1852,7 +1859,7 @@ export async function main(argv, {
         case 'check': return commandCheck(values, log);
         case 'analyzer-issues': return commandAnalyzerIssues(values, { env });
         case 'timings': return commandTimings(values, { env, log, today });
-        case 'locks': return commandLocks(values, log);
+        case 'locks': return commandLocks(values, { log, cargoMembers });
         case 'topics': return commandTopics(values, { env, log, today });
         case 'store-find': return commandStoreFind(values, { env, log, github });
         case 'store-use': return commandStoreUse(values, { env, log, now });

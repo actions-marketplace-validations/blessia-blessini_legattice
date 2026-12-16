@@ -225,6 +225,8 @@ jobs:
     # Which lock files this scan reads, with their SHA-256: the merge job puts
     # them into notice-additions.json (source.locks), so a product's CI can tell
     # whether its lock files are the scanned ones (docs/notices.md, 4.5).
+    # Per lock file also the product's own packages and the SHA-256 without
+    # them (LGT-REQ-32): cargo metadata --no-deps, cargo of the runner image.
     # Goes to the merge job with the plan (out/).
     - name: 112. Record the lock files
       shell: bash
