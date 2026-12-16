@@ -431,7 +431,10 @@ The file the scan writes and the product keeps a copy of (above), here for Latti
     "legattice": "<commit of Legattice that ran>",
     "ledger": "<commit of the ledger repository it read>",
     "run": "https://github.com/blessia-blessini/legattice/actions/runs/...",
-    "locks": [{ "file": "Cargo.lock", "sha256": "…" }, { "file": "package-lock.json", "sha256": "…" }]
+    "locks": [
+      { "file": "Cargo.lock", "sha256": "…", "ownPackages": ["app"], "thirdPartySha256": "…" },
+      { "file": "package-lock.json", "sha256": "…", "ownPackages": ["(the product)"], "thirdPartySha256": "…" }
+    ]
   },
   "additions": [
     {
@@ -451,7 +454,7 @@ The file the scan writes and the product keeps a copy of (above), here for Latti
 | Field | What |
 |---|---|
 | `source.legattice` | the Legattice commit that ran (the scan workflow passes it to the command that writes the file, `--legattice-commit`; not an option of `notices`). Never `GITHUB_SHA`: in a run called from the product, that is the product's commit |
-| `source.locks` | every lock file of the scanned product (`Cargo.lock`, `package-lock.json`, outside `node_modules` and `target`), with the SHA-256 of its text, line ends as LF: what the scan read (4.5). Written since Legattice 1.2.0 |
+| `source.locks` | every lock file of the scanned product (`Cargo.lock`, `package-lock.json`, outside `.git`, `node_modules` and `target`), with the SHA-256 of its text, line ends as LF: what the scan read (4.5). Written since Legattice 1.2.0. Since 1.4.0 also, per lock file, the product's own packages in it (`ownPackages`) and the SHA-256 without them (`thirdPartySha256`), both or neither (4.5) |
 | `source.ledger` | the commit of the ledger it read (passed the same way, `--ledger-commit`): which decisions made the file. Only the commit: the ledger repository may be private, and its name with it |
 | `decision` | outcome, licence and date of the decision. Not its rationale, not who decided: the file is public wherever the product is, the ledger may not be ([ledger.md](ledger.md)) |
 | `package.ecosystem` | `cargo` for ORT's type `Crate`, `npm` for `NPM`; any other ORT package type in lower case |
@@ -508,6 +511,29 @@ lock file — is in the record with the same content. Each problem is an annotat
 not read, an additions file from a scan before 1.2.0 (no record), or no additions file at all. The fix
 is always the same: run the scan and merge its pull request (4.6). A product that wants this check runs
 it on every build; a release should not ship without it.
+
+**The product's own version does not count** (since 1.4.0, LGT-REQ-32). A version bump changes the
+product's own entries in its lock file (`version = "0.8.0"` of its crates), not one dependency, so
+it needs no new scan. The scan therefore also records, per lock file, the product's own packages
+(`ownPackages`) and the SHA-256 of the file without them (`thirdPartySha256`); the check passes when
+either the whole file or the file without those packages is as scanned.
+
+- **Own** in a `Cargo.lock`: the workspace members of the `Cargo.toml` beside it, as
+  `cargo metadata --no-deps` names them. By Cargo's own rule this includes a path dependency inside
+  the workspace folder (its code is in the product's repository, which the scan covers as the
+  product's own); a path dependency outside it counts like any other dependency. Entries with a
+  `source` (crates.io, git) are never own.
+- **Own** in a `package-lock.json`: the product itself (`packages[""]`, the top-level name and
+  version; recorded as `(the product)`) and its workspace folders (keys inside the product's folder
+  and outside `node_modules`). A `file:../x` dependency outside the product's folder counts like any
+  other dependency.
+- The check leaves out exactly the own packages **recorded** by the scan, in both kinds of lock file;
+  tables after the packages of a `Cargo.lock` (`[metadata]`, `[[patch.unused]]`) always count.
+- Everything else counts: a crate added, removed or updated still needs a scan, and so does a new
+  workspace member the scan did not know.
+- When the scan cannot tell the own packages (no `cargo` on the runner, a lock file that is no JSON),
+  it records that lock file as a whole and warns (annotation **Lock files**); the check then
+  compares the whole file, as a record from before 1.4.0 does.
 
 ### 4.6 Bringing a scan's notices into the product by pull request
 

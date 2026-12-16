@@ -35,8 +35,16 @@
 // lock files scanned? (scannedLockProblems): the lock files its
 // notices settings name must be in the record, with the same
 // content. Line ends do not count (a Windows checkout).
+//
+// Since 1.4.0 (LGT-REQ-32) the record also names the product's own
+// packages in each lock file (ownPackages) and the SHA-256 of the
+// file without them (thirdPartySha256). A lock file whose only
+// change is in the product's own packages -- a version bump -- then
+// still counts as scanned; every other entry counts, a path
+// dependency outside the workspace folder included.
 //**************************************************************
 
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,6 +56,8 @@ export const LOCK_FILE_NAMES = Object.freeze(['Cargo.lock', 'package-lock.json']
 /** Folders never searched: version control, installed packages, build output. */
 const SKIPPED_FOLDERS = new Set(['.git', 'node_modules', 'target']);
 const SHA256_RE = /^[0-9a-f]{64}$/;
+/** How long `cargo metadata --no-deps` may take. */
+const CARGO_TIMEOUT_MS = 120_000;
 
 
 //**************************************************************
@@ -59,10 +69,132 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
  * @returns {string} 64 lower-case hex characters
  */
 export function lockSha256(file) {
-    const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
-    return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+    return sha256(readLf(file));
 }
 // lockSha256 END **********************************************
+
+
+const readLf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+
+
+//**************************************************************
+// withoutOwnPackages
+//**************************************************************
+/**
+ * A lock file's text without the product's own packages, and which of
+ * them were left out (sorted).
+ * - Cargo.lock, split into its tables at each header line ([[package]],
+ *   [metadata], [[patch.unused]], ...): a [[package]] table without a
+ *   `source` line whose name is in `own` is left out; every other table
+ *   stays. `own`: at the scan the workspace members, at the check the
+ *   recorded own packages.
+ * - package-lock.json: at the scan (`own` null) the product itself
+ *   (PRODUCT_ITSELF: top-level name and version, packages[""]) and its
+ *   workspace folders (keys of packages inside the product's folder,
+ *   outside node_modules; a `file:../x` dependency outside it stays);
+ *   at the check exactly the recorded ones. The rest is written with
+ *   sorted keys.
+ * @param {string} file the lock file
+ * @param {string[]|null} [own] see above
+ * @returns {{text: string, own: string[]}}
+ */
+export function withoutOwnPackages(file, own = null) {
+    const text = readLf(file);
+    return path.basename(file) === 'Cargo.lock' ? cargoWithoutOwn(text, own ?? []) : npmWithoutOwn(text, own);
+}
+// withoutOwnPackages END **************************************
+
+
+/** The name a lock record gives the product itself in a package-lock.json. */
+export const PRODUCT_ITSELF = '(the product)';
+
+
+/** Cargo.lock without the own [[package]] tables (withoutOwnPackages). */
+function cargoWithoutOwn(text, own) {
+    const ownNames = new Set(own);
+    const left = new Set();
+    // Each piece starts at a header line; the first one is what comes before the first table.
+    const kept = text.split(/^(?=\[)/m).filter((table) => {
+        if (!table.startsWith('[[package]]\n')) return true;
+        const name = table.match(/^name = "([^"]+)"$/m)?.[1];
+        const isOwn = name !== undefined && ownNames.has(name) && !/^source = /m.test(table);
+        if (isOwn) left.add(name);
+        return !isOwn;
+    });
+    return { text: kept.join(''), own: [...left].sort() };
+}
+
+
+/** A package-lock.json key inside the product's folder and outside node_modules: a workspace folder. */
+const isWorkspaceFolder = (key) => key !== '' && !/(^|\/)node_modules\//.test(key)
+    && !key.startsWith('../') && key !== '..' && !key.startsWith('/') && !/^[A-Za-z]:/.test(key);
+
+
+/** package-lock.json without the product and its workspace folders (withoutOwnPackages). */
+function npmWithoutOwn(text, own) {
+    const lock = JSON.parse(text);
+    if (lock === null || typeof lock !== 'object' || Array.isArray(lock)) throw new Error('not a package-lock.json');
+    const packages = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
+    const hasProduct = 'name' in lock || 'version' in lock || '' in packages;
+    const wanted = own === null
+        ? [...(hasProduct ? [PRODUCT_ITSELF] : []), ...Object.keys(packages).filter(isWorkspaceFolder)]
+        : own;
+    const left = new Set();
+    for (const key of wanted) {
+        if (key === PRODUCT_ITSELF) {
+            if (!hasProduct) continue;
+            delete lock.name;
+            delete lock.version;
+            delete packages[''];
+        } else if (Object.hasOwn(packages, key)) {
+            delete packages[key];
+        } else {
+            continue;
+        }
+        left.add(key);
+    }
+    return { text: stableJson(lock), own: [...left].sort() };
+}
+
+
+/**
+ * JSON with the keys of every object sorted: the same data gives the same
+ * text. Written key by key on purpose: an object rebuilt with
+ * Object.fromEntries would put integer-like keys first again.
+ */
+function stableJson(value) {
+    if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+    if (value !== null && typeof value === 'object') {
+        return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+
+//**************************************************************
+// cargoWorkspaceMembers
+//**************************************************************
+/**
+ * The names of the workspace members of the Cargo.toml beside a
+ * Cargo.lock: `cargo metadata --no-deps` (reads the manifests only,
+ * no download). Cargo's own rule: a path dependency inside the
+ * workspace folder is a member too (its code is in the product's
+ * repository, which the scan covers as the product's own); one
+ * outside it is not. Throws when cargo fails or is missing.
+ * @param {string} manifest the Cargo.toml
+ * @returns {string[]}
+ */
+export function cargoWorkspaceMembers(manifest) {
+    const run = spawnSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', manifest],
+        { encoding: 'utf8', timeout: CARGO_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+    if (run.error) throw new Error(`cargo metadata --no-deps: ${run.error.message}`);
+    if (run.status !== 0) throw new Error(`cargo metadata --no-deps: ${(run.stderr ?? '').trim() || `exit code ${run.status}`}`);
+    const meta = JSON.parse(run.stdout);
+    const members = new Set(meta.workspace_members ?? []);
+    return (meta.packages ?? []).filter((p) => members.has(p.id)).map((p) => p.name).sort();
+}
+// cargoWorkspaceMembers END ***********************************
 
 
 //**************************************************************
@@ -96,12 +228,33 @@ export function findLockFiles(root) {
 // lockRecord
 //**************************************************************
 /**
- * What the scan records: each lock file with its SHA-256.
+ * What the scan records: each lock file with its SHA-256 and, when
+ * `members` is given (LGT-REQ-32), the product's own packages in it
+ * and the SHA-256 without them. When the own packages cannot be told
+ * (cargo fails, a lock file is no JSON), that lock file keeps the
+ * SHA-256 alone and `warn` says why: the check then compares the whole
+ * file, as before 1.4.0.
  * @param {string} root the product's folder
- * @returns {{file: string, sha256: string}[]} sorted by file
+ * @param {{members?: (manifest: string) => string[], warn?: (text: string) => void}} [options]
+ *   members: the workspace members of a Cargo.toml (cargoWorkspaceMembers)
+ * @returns {{file: string, sha256: string, ownPackages?: string[], thirdPartySha256?: string}[]} sorted by file
  */
-export function lockRecord(root) {
-    return findLockFiles(root).map((file) => ({ file, sha256: lockSha256(path.join(root, file)) }));
+export function lockRecord(root, { members = null, warn = () => {} } = {}) {
+    return findLockFiles(root).map((file) => {
+        const full = path.join(root, file);
+        const entry = { file, sha256: lockSha256(full) };
+        if (members === null) return entry;
+        try {
+            const own = path.basename(file) === 'Cargo.lock'
+                ? members(path.join(path.dirname(full), 'Cargo.toml'))
+                : null;
+            const result = withoutOwnPackages(full, own);
+            return { ...entry, ownPackages: result.own, thirdPartySha256: sha256(result.text) };
+        } catch (e) {
+            warn(`${file}: the product's own packages could not be told (${e?.message ?? e}); recorded as a whole`);
+            return entry;
+        }
+    });
 }
 // lockRecord END **********************************************
 
@@ -113,7 +266,7 @@ export function lockRecord(root) {
  * Checks the shape of a lock record (a list of { file, sha256 }).
  * @param {unknown} record
  * @param {string} where named in the error
- * @returns {{file: string, sha256: string}[]}
+ * @returns {{file: string, sha256: string, ownPackages?: string[], thirdPartySha256?: string}[]}
  * @throws {Error} naming the first malformed entry
  */
 export function validateLockRecord(record, where) {
@@ -121,6 +274,14 @@ export function validateLockRecord(record, where) {
     for (const entry of record) {
         if (typeof entry?.file !== 'string' || !entry.file || !SHA256_RE.test(entry?.sha256 ?? '')) {
             throw new Error(`${where}: each lock file needs "file" and "sha256" (64 hex digits), not ${JSON.stringify(entry)}`);
+        }
+        // LGT-REQ-32: both or neither.
+        const hasOwn = entry.ownPackages !== undefined;
+        const hasThirdParty = entry.thirdPartySha256 !== undefined;
+        if (hasOwn !== hasThirdParty
+            || (hasOwn && (!Array.isArray(entry.ownPackages) || !entry.ownPackages.every((n) => typeof n === 'string')))
+            || (hasThirdParty && !SHA256_RE.test(entry.thirdPartySha256))) {
+            throw new Error(`${where}: "ownPackages" (a list of names) and "thirdPartySha256" (64 hex digits) go together, not ${JSON.stringify(entry)}`);
         }
     }
     return record;
@@ -176,14 +337,33 @@ export function scannedLockProblems(additions, config, root) {
     } catch (e) {
         return [e.message];
     }
-    const byFile = new Map(record.map((r) => [r.file, r.sha256]));
+    const byFile = new Map(record.map((r) => [r.file, r]));
     const { files, problems } = settingsLockFiles(config, root);
     for (const file of files) {
         const full = path.join(root, file);
+        const scanned = byFile.get(file);
         if (!fs.existsSync(full)) problems.push(`${file} does not exist`);
-        else if (!byFile.has(file)) problems.push(`${file} was not scanned (the scan read ${record.map((r) => r.file).join(', ') || 'no lock file'})`);
-        else if (byFile.get(file) !== lockSha256(full)) problems.push(`${file} changed since the scan`);
+        else if (!scanned) problems.push(`${file} was not scanned (the scan read ${record.map((r) => r.file).join(', ') || 'no lock file'})`);
+        else if (scanned.sha256 !== lockSha256(full) && !onlyOwnChanged(scanned, full)) {
+            problems.push(`${file} changed since the scan`);
+        }
     }
     return problems;
 }
 // scannedLockProblems END *************************************
+
+
+/**
+ * Whether a lock file changed only in the product's own packages since
+ * the scan (LGT-REQ-32): the record's own packages left out, the rest
+ * is as scanned. A record from before 1.4.0, or a file that cannot be
+ * read so, never passes here.
+ */
+function onlyOwnChanged(scanned, full) {
+    if (scanned.thirdPartySha256 === undefined) return false;
+    try {
+        return sha256(withoutOwnPackages(full, scanned.ownPackages).text) === scanned.thirdPartySha256;
+    } catch {
+        return false;
+    }
+}
