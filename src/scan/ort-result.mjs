@@ -351,3 +351,32 @@ export function scanErrors(ortResult) {
         .map((issue) => `${provenanceKey(r.provenance) ?? 'unknown source'}: ${issue.message}`));
 }
 // scanErrors END **********************************************
+
+
+//**************************************************************
+// analyzerErrors
+//**************************************************************
+/**
+ * The errors ORT's analyzer reported, one line each: "<id>: <message>",
+ * e.g. a definition file (Cargo.toml, package.json) it could not resolve.
+ * ORT keeps them in analyzer.result.issues, keyed by the project or
+ * package id, and at the nodes of a dependency graph
+ * (dependency_graphs.<manager>.nodes[].issues, the id from the graph's
+ * packages). An issue without a severity counts as an error, as in
+ * scanErrors; hints and warnings are left out.
+ */
+export function analyzerErrors(ortResult) {
+    const result = ortResult?.analyzer?.result;
+    if (result === undefined || result === null || typeof result !== 'object' || Array.isArray(result)) {
+        throw new Error('not an ORT analyzer result');
+    }
+    const lines = (id, list) => (Array.isArray(list) ? list : [])
+        .filter((issue) => (issue?.severity ?? 'ERROR') === 'ERROR')
+        .map((issue) => `${id}: ${String(issue?.message ?? '').trim() || '(no message)'}`);
+    const fromResult = Object.entries(result.issues ?? {}).flatMap(([id, list]) => lines(id, list));
+    const fromGraphs = Object.entries(result.dependency_graphs ?? {}).flatMap(([manager, graph]) =>
+        (Array.isArray(graph?.nodes) ? graph.nodes : [])
+            .flatMap((node) => lines(graph.packages?.[node?.pkg] ?? manager, node?.issues)));
+    return [...fromResult, ...fromGraphs];
+}
+// analyzerErrors END ******************************************

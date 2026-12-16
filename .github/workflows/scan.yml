@@ -252,6 +252,9 @@ jobs:
 
     # One analysis per package manager: ORT mixes up projects of the same
     # name and version from two managers (Lattice: Cargo and npm "lattice").
+    # A failed analysis is explained, not just ended (LGT-REQ-31):
+    # analyzer-issues puts ORT's errors and what to do into the error
+    # annotation and the job summary, and fails.
     - name: 130. Analyze, once per package manager
       shell: bash
       run: |
@@ -260,9 +263,15 @@ jobs:
           echo "::group::Analyze $manager"
           node legattice/src/scan/cli.mjs config --manager "$manager" --out "out/config-$manager.yml"
           chmod a+r "out/config-$manager.yml"
+          status=0
           $ORT "$ORT_IMAGE" --info -c "/work/out/config-$manager.yml" \
-            analyze -i /work/product -o "/work/out/analyzer/$manager" -f JSON $REPO_CONFIG_ARG
+            analyze -i /work/product -o "/work/out/analyzer/$manager" -f JSON $REPO_CONFIG_ARG \
+            || status=$?
           echo "::endgroup::"
+          if [ "$status" -ne 0 ]; then
+            node legattice/src/scan/cli.mjs analyzer-issues --analyzer-dir out/analyzer \
+              --manager "$manager" --exit-code "$status"
+          fi
         done < out/managers.txt
 
     # Earlier results: the newest store artifact of this product in this

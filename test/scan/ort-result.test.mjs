@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
-    checkManagerName, filterAnalyzerResult, ownRepositoryPackages, parseDryRunManagers, parseManagerList, provenanceKey, scanErrors,
+    analyzerErrors, checkManagerName, filterAnalyzerResult, ownRepositoryPackages, parseDryRunManagers, parseManagerList, provenanceKey, scanErrors,
     scanTimings, skipOwnRepositoryPackages, workUnits,
 } from '../../src/scan/ort-result.mjs';
 import {
@@ -267,5 +267,49 @@ describe('scanErrors', () => {
             'artifact:https://x/m.tgz: no severity',
         ]);
         assert.throws(() => scanErrors({}), /not an ORT scan result/);
+    });
+});
+
+describe('analyzerErrors', () => {
+    // As ORT 97.2.0 reported it for a Cargo project it could not resolve (psuctl, 2026-12-16).
+    const CARGO_FAILED = "Cargo failed to resolve dependencies for path 'api-test/Cargo.toml': "
+        + 'NoSuchElementException: Key registry+https://github.com/rust-lang/crates.io-index#anyhow@1.0.105 is missing in the map.';
+
+    it('lists analyzer errors with their id, a missing severity included, and ignores hints and warnings', () => {
+        const result = analyzerResult();
+        assert.deepEqual(analyzerErrors(result), []);
+        result.analyzer.result.issues = {
+            'Cargo::api-test/Cargo.toml:': [{ severity: 'ERROR', source: 'Cargo', message: `${CARGO_FAILED}\n` }],
+            'NPM::app:1': [{ message: 'no severity' }, { severity: 'WARNING', message: 'only a warning' },
+                { severity: 'HINT', message: 'a hint' }],
+            'NPM::odd:1': 'not a list',
+        };
+        assert.deepEqual(analyzerErrors(result), [
+            `Cargo::api-test/Cargo.toml:: ${CARGO_FAILED}`,
+            'NPM::app:1: no severity',
+        ]);
+    });
+
+    it('also lists errors at the nodes of a dependency graph, with the id from the graph, and words an empty message', () => {
+        const result = analyzerResult();
+        result.analyzer.result.dependency_graphs = {
+            Cargo: {
+                packages: ['Crate::serde:1', 'Crate::tokio:1'],
+                nodes: [{ pkg: 1, issues: [{ severity: 'ERROR', message: 'could not resolve tokio' }] },
+                    { pkg: 0, issues: [{ severity: 'WARNING', message: 'only a warning' }] },
+                    { pkg: 7, issues: [{ message: '  ' }] }],
+            },
+            NPM: { nodes: 'not a list' },
+        };
+        assert.deepEqual(analyzerErrors(result), [
+            'Crate::tokio:1: could not resolve tokio',
+            'Cargo: (no message)',
+        ]);
+    });
+
+    it('refuses a file without an analyzer result', () => {
+        assert.throws(() => analyzerErrors({}), /not an ORT analyzer result/);
+        assert.throws(() => analyzerErrors({ analyzer: { result: [] } }), /not an ORT analyzer result/);
+        assert.throws(() => analyzerErrors({ analyzer: { result: null } }), /not an ORT analyzer result/);
     });
 });

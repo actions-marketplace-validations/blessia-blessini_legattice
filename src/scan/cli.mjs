@@ -45,6 +45,11 @@
 //   check    --scanner-dir D --managers F
 //                                        fails on any ScanCode error,
 //                                        e.g. a file that timed out
+//   analyzer-issues --analyzer-dir D --manager M --exit-code N
+//                                        after a failed ORT analyze:
+//                                        always fails, with the
+//                                        analyzer's errors and what to
+//                                        do, also in the job summary
 //   timings  --scanner-dir D --managers F --plan F --out F
 //            [--timings F] [--today YYYY-MM-DD]
 //            [--store-status F]          the updated timings file; with
@@ -245,7 +250,8 @@ import { parseArgs } from 'node:util';
 
 import { ortConfigYaml, SCANCODE_OPTIONS } from './ort-config.mjs';
 import {
-    filterAnalyzerResult, parseDryRunManagers, parseManagerList, scanErrors, scanTimings, skipOwnRepositoryPackages, workUnits,
+    analyzerErrors, filterAnalyzerResult, MANAGER_NAME_RE, parseDryRunManagers, parseManagerList, scanErrors, scanTimings,
+    skipOwnRepositoryPackages, workUnits,
 } from './ort-result.mjs';
 import { mergeTimings, planScan, renderPlanSummary, shardRuns } from './plan.mjs';
 import { probeSizes } from './sizes.mjs';
@@ -496,6 +502,51 @@ function commandCheck(values, log) {
     log('scan check: no ScanCode errors');
 }
 // commandCheck END ********************************************
+
+
+//**************************************************************
+// commandAnalyzerIssues
+//**************************************************************
+/**
+ * Explains a failed ORT analysis (LGT-REQ-31): called only after ORT's
+ * analyze ended with a non-zero exit code, it always fails, with the
+ * analyzer's errors from analyzer-result.json -- or, when ORT wrote no
+ * result, with where to look -- in the error annotation and the job
+ * summary, and what to do when a named path is not shipped.
+ */
+function commandAnalyzerIssues(values, { env }) {
+    requireOptions(values, ['analyzer-dir', 'manager', 'exit-code']);
+    if (!MANAGER_NAME_RE.test(values.manager)) throw new UsageError(`bad --manager: ${JSON.stringify(values.manager)}`);
+    if (!/^[0-9]{1,3}$/.test(values['exit-code'])) {
+        throw new UsageError(`--exit-code must be a number, not ${JSON.stringify(values['exit-code'])}`);
+    }
+    const manager = values.manager;
+    const exitCode = values['exit-code'];
+    const file = path.join(values['analyzer-dir'], manager, 'analyzer-result.json');
+    const stopped = `ORT's analysis of ${manager} stopped with exit code ${exitCode}`;
+    const logGroup = `the log group "Analyze ${manager}" of this step`;
+    const message = (() => {
+        if (!fs.existsSync(file)) return `${stopped} before it wrote a result: see ${logGroup}.`;
+        let errors;
+        try {
+            errors = analyzerErrors(readJson(file));
+        } catch (e) {
+            return `${stopped}, and its result could not be read (${e?.message ?? e}): see ${logGroup}.`;
+        }
+        if (errors.length === 0) return `${stopped}, and its result names no error: see ${logGroup}.`;
+        return [`${stopped} and reported ${errors.length} error(s):`, ...errors.map((e) => `- ${e}`), '',
+            ANALYZER_HINT].join('\n');
+    })();
+    appendGitHub(env, 'GITHUB_STEP_SUMMARY', `## Legattice: the analysis of ${manager} failed\n\n${message}\n\n`);
+    throw new BlockedError(message);
+}
+// commandAnalyzerIssues END ***********************************
+
+
+/** What to do about an analyzer error; the words of LGT-REQ-31. */
+const ANALYZER_HINT = 'If a path named above is not shipped with the product (a test program, an example, a tool), '
+    + 'exclude it in the ORT repository configuration (the scan\'s input repository_config, "excludes: paths"); '
+    + 'otherwise correct its definition file so that it resolves.';
 
 
 //**************************************************************
@@ -1703,6 +1754,7 @@ const OPTIONS = {
     list: { type: 'string' },
     'analyzer-dir': { type: 'string' },
     'scanner-dir': { type: 'string' },
+    'exit-code': { type: 'string' },
     managers: { type: 'string' },
     timings: { type: 'string' },
     'max-shards': { type: 'string' },
@@ -1798,6 +1850,7 @@ export async function main(argv, {
         case 'shard': return commandShard(values, log);
         case 'skip-own': return commandSkipOwn(values, { env, log });
         case 'check': return commandCheck(values, log);
+        case 'analyzer-issues': return commandAnalyzerIssues(values, { env });
         case 'timings': return commandTimings(values, { env, log, today });
         case 'locks': return commandLocks(values, log);
         case 'topics': return commandTopics(values, { env, log, today });

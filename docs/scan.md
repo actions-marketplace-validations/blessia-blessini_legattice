@@ -95,6 +95,12 @@ or ran out of time. Its job summary says how many pieces that were.
 **An incomplete scan fails.** ScanCode may spend 10 minutes on one file. If a file still runs out of
 time, or ScanCode reports any other error, the merge job fails and its results are not kept.
 
+**A failed analysis says why.** When ORT's analyzer cannot resolve a definition file (a
+`Cargo.toml`, a `package.json`), the broker job fails, and its error annotation and job summary list
+the analyzer's errors with the path, and what to do: a folder that is not shipped (a test program, an
+example) is excluded in the repository configuration (`repository_config`, `excludes: paths`); else
+its definition file is corrected (LGT-REQ-31).
+
 ## 4. What is kept between runs
 
 Every clean scan leaves one artifact behind, the **store** `ort-store_<owner>_<name>` of the scanned

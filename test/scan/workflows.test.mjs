@@ -79,6 +79,16 @@ describe('scan.yml', () => {
             assert.match(step, keyLine('ref', '\\$\\{\\{ job\\.workflow_sha \\}\\}'), step);
         }
     });
+
+    it('explains a failed analysis with analyzer-issues instead of ending silently (LGT-REQ-31)', () => {
+        const analyze = steps(read('.github', 'workflows', 'scan.yml')).find((s) => s.startsWith('name: 130.'));
+        assert.ok(analyze, 'step 130 exists');
+        // ORT's exit code is kept, not left to set -e, and handed to analyzer-issues.
+        assert.match(analyze, /analyze -i \/work\/product [^\n]*\\\n\s*\|\| status=\$\?\n/);
+        assert.match(analyze, /if \[ "\$status" -ne 0 \]; then\n\s*node legattice\/src\/scan\/cli\.mjs analyzer-issues --analyzer-dir out\/analyzer \\\n\s*--manager "\$manager" --exit-code "\$status"/);
+        // The log group is closed before the explanation, so it is not folded away.
+        assert.ok(analyze.indexOf('echo "::endgroup::"') < analyze.indexOf('analyzer-issues'));
+    });
 });
 
 
